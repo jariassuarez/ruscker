@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::domain::cgroup::ResourceLimits;
 use crate::domain::error::DomainResult;
 use crate::domain::ipam::PortMapping;
+use crate::domain::netem::NetemSpec;
 
 /// Default container configuration embedded in an image manifest (Spec 0003).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,6 +237,9 @@ pub trait NetOps: Send + Sync {
         Ok(())
     }
     fn remove_port_forwards(&self, _link_id: &str) -> DomainResult<()> {
+        Ok(())
+    }
+    fn apply_netem(&self, _pid: i32, _if_name: &str, _spec: &NetemSpec) -> DomainResult<()> {
         Ok(())
     }
 }

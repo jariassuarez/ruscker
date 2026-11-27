@@ -5,6 +5,7 @@ package ruscker.v1;
 service LinkService {
   rpc CreateLink(CreateLinkRequest) returns (CreateLinkResponse);
   rpc AttachBridge(AttachBridgeRequest) returns (AttachBridgeResponse);
+  rpc UpdateLink(UpdateLinkRequest) returns (UpdateLinkResponse);
   rpc DeleteLink(DeleteLinkRequest) returns (DeleteLinkResponse);
   rpc ListLinks(ListLinksRequest) returns (ListLinksResponse);
 }
@@ -68,4 +69,20 @@ message ListLinksRequest {
 
 message ListLinksResponse {
   repeated LinkSummary links = 1;
+}
+
+message LinkImpairment {
+  double delay_ms = 1;
+  double jitter_ms = 2;
+  double loss_percent = 3;
+  uint64 rate_kbit = 4;
+}
+
+message UpdateLinkRequest {
+  string link_id = 1;
+  LinkImpairment impairment = 2;
+}
+
+message UpdateLinkResponse {
+  LinkSummary link = 1;
 }

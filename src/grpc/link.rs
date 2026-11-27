@@ -3,6 +3,7 @@ use std::sync::Arc;
 use tonic::{Request, Response, Status};
 
 use crate::domain::link::{CreateP2pLinkSpec, LinkManager};
+use crate::domain::netem::NetemSpec;
 use crate::domain::ports::{
     IdGenerator, LinkKind as DomainLinkKind, LinkRecord, LinkStore, NetOps, NetworkStore, NodeStore,
 };
@@ -11,7 +12,7 @@ use crate::proto::v1::link_service_server::LinkService;
 use crate::proto::v1::{
     AttachBridgeRequest, AttachBridgeResponse, CreateLinkRequest, CreateLinkResponse,
     DeleteLinkRequest, DeleteLinkResponse, LinkKind as ProtoLinkKind, LinkSummary,
-    ListLinksRequest, ListLinksResponse,
+    ListLinksRequest, ListLinksResponse, UpdateLinkRequest, UpdateLinkResponse,
 };
 
 pub struct LinkGrpcService<LS, NS, NetS, Net, I> {
@@ -78,6 +79,29 @@ where
         .map_err(map_domain_error)?;
 
         Ok(Response::new(AttachBridgeResponse {
+            link: Some(to_proto_link(record)),
+        }))
+    }
+
+    async fn update_link(
+        &self,
+        request: Request<UpdateLinkRequest>,
+    ) -> Result<Response<UpdateLinkResponse>, Status> {
+        let req = request.into_inner();
+        let imp = req.impairment.unwrap_or_default();
+        let spec = NetemSpec {
+            delay_ms: imp.delay_ms,
+            jitter_ms: imp.jitter_ms,
+            loss_percent: imp.loss_percent,
+            rate_kbit: imp.rate_kbit,
+        };
+        let mgr = Arc::clone(&self.manager);
+        let record = tokio::task::spawn_blocking(move || mgr.update_link(&req.link_id, &spec))
+            .await
+            .map_err(|e| Status::internal(e.to_string()))?
+            .map_err(map_domain_error)?;
+
+        Ok(Response::new(UpdateLinkResponse {
             link: Some(to_proto_link(record)),
         }))
     }

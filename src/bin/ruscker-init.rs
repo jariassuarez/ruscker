@@ -16,7 +16,8 @@ use ruscker::domain::ports::SpawnSpec;
 use ruscker::domain::security::SecurityProfile;
 use ruscker::sys::builder::BuildRunSpec;
 use ruscker::sys::network::{
-    configure_current_netns, delete_current_netns_link, NetConfigSpec, NetDelSpec,
+    apply_current_netns_netem, configure_current_netns, delete_current_netns_link, NetConfigSpec,
+    NetDelSpec, NetemRunSpec,
 };
 use ruscker::sys::rootfs::setup_rootfs;
 use ruscker::sys::runtime::ExecSpec;
@@ -32,6 +33,7 @@ fn main() {
         "build-run" => run_build_step(),
         "net-config" => run_net_config(),
         "net-del" => run_net_del(),
+        "net-netem" => run_net_netem(),
         other => Err(format!("unknown ruscker-init mode '{other}'")),
     };
 
@@ -233,6 +235,21 @@ fn run_net_del() -> Result<(), String> {
     setns(&file, CloneFlags::CLONE_NEWNET).map_err(|e| format!("setns net: {e}"))?;
 
     delete_current_netns_link(&spec.ifname).map_err(|e| e.to_string())
+}
+
+fn run_net_netem() -> Result<(), String> {
+    let mut line = String::new();
+    io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| format!("read net-netem spec: {e}"))?;
+    let spec: NetemRunSpec =
+        serde_json::from_str(&line).map_err(|e| format!("parse net-netem spec: {e}"))?;
+
+    let ns_path = format!("/proc/{}/ns/net", spec.target_pid);
+    let file = File::open(&ns_path).map_err(|e| format!("open {ns_path}: {e}"))?;
+    setns(&file, CloneFlags::CLONE_NEWNET).map_err(|e| format!("setns net: {e}"))?;
+
+    apply_current_netns_netem(&spec).map_err(|e| e.to_string())
 }
 
 fn run_build_step() -> Result<(), String> {
