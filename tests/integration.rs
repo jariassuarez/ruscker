@@ -291,3 +291,221 @@ fn phase2_image_import_and_overlayfs_isolation() {
 
     let _ = fs::remove_dir_all(&test_dir);
 }
+
+#[test]
+#[ignore = "requires root: sudo -E cargo test --test integration -- --ignored"]
+fn phase3_p2p_veth_and_bridge_interconnection() {
+    let tarball = find_alpine_tarball();
+    let test_dir = std::env::temp_dir().join(format!("ruscker-p3-{}", std::process::id()));
+    let state_root = test_dir.join("state");
+    let socket = test_dir.join("rusckerd.sock");
+
+    let _ = fs::remove_dir_all(&test_dir);
+    fs::create_dir_all(&state_root).expect("create state dir");
+
+    let daemon_bin = PathBuf::from(env!("CARGO_BIN_EXE_rusckerd"));
+    let cli_bin = PathBuf::from(env!("CARGO_BIN_EXE_ruscker"));
+    let init_bin = PathBuf::from(env!("CARGO_BIN_EXE_ruscker-init"));
+
+    let _daemon = ChildGuard(
+        Command::new(&daemon_bin)
+            .env("RUSCKER_INIT_BIN", &init_bin)
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--root")
+            .arg(&state_root)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("spawn rusckerd"),
+    );
+
+    wait_for_socket(&socket, Duration::from_secs(5));
+    let endpoint = format!("unix://{}", socket.display());
+
+    // 1. Import image & start two isolated nodes
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "image", "import"])
+        .arg(&tarball)
+        .arg("alpine:net")
+        .status()
+        .expect("image import")
+        .success());
+
+    for name in ["net-a", "net-b"] {
+        assert!(Command::new(&cli_bin)
+            .args([
+                "--endpoint",
+                &endpoint,
+                "run",
+                "--name",
+                name,
+                "--image",
+                "alpine:net",
+                "/bin/sleep",
+                "60",
+            ])
+            .status()
+            .expect("run node")
+            .success());
+    }
+
+    // 2. Create direct point-to-point veth link between net-a and net-b
+    let p2p_out = Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "link",
+            "create",
+            "net-a:eth1",
+            "net-b:eth1",
+            "--ip-a",
+            "10.99.0.1/30",
+            "--ip-b",
+            "10.99.0.2/30",
+        ])
+        .output()
+        .expect("link create");
+    assert!(
+        p2p_out.status.success(),
+        "link create failed: {}",
+        String::from_utf8_lossy(&p2p_out.stderr)
+    );
+    let p2p_id = String::from_utf8_lossy(&p2p_out.stdout).trim().to_string();
+
+    // Verify net-a can ping net-b directly over the P2P veth pair
+    let ping_p2p = Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "exec",
+            "net-a",
+            "/bin/ping",
+            "-c",
+            "1",
+            "-W",
+            "2",
+            "10.99.0.2",
+        ])
+        .output()
+        .expect("ping over p2p");
+    assert!(
+        ping_p2p.status.success(),
+        "p2p ping failed: {}",
+        String::from_utf8_lossy(&ping_p2p.stderr)
+    );
+
+    // Delete P2P link
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "link", "rm", &p2p_id])
+        .status()
+        .expect("link rm")
+        .success());
+
+    // 3. Create a bridge network and attach both nodes
+    let net_name = format!("t{}", std::process::id() % 10000);
+    assert!(Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "net",
+            "create",
+            &net_name,
+            "--subnet",
+            "172.29.0.0/24",
+        ])
+        .status()
+        .expect("net create")
+        .success());
+
+    let att_a = Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "link",
+            "attach",
+            "net-a",
+            &net_name,
+        ])
+        .output()
+        .expect("attach a");
+    assert!(att_a.status.success());
+    let link_a = String::from_utf8_lossy(&att_a.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+
+    let att_b = Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "link",
+            "attach",
+            "net-b",
+            &net_name,
+        ])
+        .output()
+        .expect("attach b");
+    assert!(att_b.status.success());
+    let link_b = String::from_utf8_lossy(&att_b.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+
+    // Verify net-a (172.29.0.2) can ping net-b (172.29.0.3) over the bridge
+    let ping_br = Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "exec",
+            "net-a",
+            "/bin/ping",
+            "-c",
+            "1",
+            "-W",
+            "2",
+            "172.29.0.3",
+        ])
+        .output()
+        .expect("ping over bridge");
+    assert!(
+        ping_br.status.success(),
+        "bridge ping failed: {}",
+        String::from_utf8_lossy(&ping_br.stderr)
+    );
+
+    // 4. Clean up links, network, nodes, and image
+    for lid in [link_a, link_b] {
+        assert!(Command::new(&cli_bin)
+            .args(["--endpoint", &endpoint, "link", "rm", &lid])
+            .status()
+            .expect("link rm")
+            .success());
+    }
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "net", "rm", &net_name])
+        .status()
+        .expect("net rm")
+        .success());
+    for name in ["net-a", "net-b"] {
+        assert!(Command::new(&cli_bin)
+            .args(["--endpoint", &endpoint, "stop", "-t", "1", name])
+            .status()
+            .expect("stop")
+            .success());
+        assert!(Command::new(&cli_bin)
+            .args(["--endpoint", &endpoint, "rm", name])
+            .status()
+            .expect("rm")
+            .success());
+    }
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "image", "rm", "alpine:net"])
+        .status()
+        .expect("image rm")
+        .success());
+
+    let _ = fs::remove_dir_all(&test_dir);
+}
