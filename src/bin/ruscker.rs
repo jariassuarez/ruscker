@@ -8,8 +8,8 @@ use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
 use ruscker::cli::{
-    parse_bind_mount, parse_link_endpoint, Cli, Commands, ImageCommands, LinkCommands, NetCommands,
-    TopoCommands,
+    parse_batch_link_spec, parse_bind_mount, parse_link_endpoint, Cli, Commands, ImageCommands,
+    LinkCommands, NetCommands, TopoCommands,
 };
 use ruscker::domain::cgroup::{parse_cpus_limit, parse_memory_limit, DEFAULT_CPU_PERIOD_US};
 use ruscker::domain::topology::parse_topology_yaml;
@@ -19,7 +19,8 @@ use ruscker::proto::v1::link_service_client::LinkServiceClient;
 use ruscker::proto::v1::network_service_client::NetworkServiceClient;
 use ruscker::proto::v1::node_service_client::NodeServiceClient;
 use ruscker::proto::v1::{
-    exec_stream_input, exec_stream_output, AttachBridgeRequest, BuildImageRequest,
+    exec_stream_input, exec_stream_output, AttachBridgeRequest, BatchCommand,
+    BatchCreateLinksRequest, BatchCreateNodesRequest, BatchExecRequest, BuildImageRequest,
     CreateLinkRequest, CreateNetworkRequest, CreateNodeRequest, DeleteLinkRequest, ExecRequest,
     ExecStart, ExecStreamInput, ImportImageRequest, LinkImpairment, LinkKind, ListImagesRequest,
     ListLinksRequest, ListNetworksRequest, ListNodesRequest, NodeStatus, PullImageRequest,
@@ -136,6 +137,67 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
             println!("{} (pid {})", started.node_id, started.pid);
             Ok(0)
         }
+        Commands::CreateMany(args) => {
+            let mut client = NodeServiceClient::new(channel);
+            let memory_bytes = match args.memory.as_deref() {
+                Some(m) => parse_memory_limit(m)?,
+                None => 0,
+            };
+            let (cpu_quota_us, cpu_period_us) = match args.cpus.as_deref() {
+                Some(c) => parse_cpus_limit(c)?,
+                None => (0, DEFAULT_CPU_PERIOD_US),
+            };
+            let pids_limit = args.pids_limit.unwrap_or(0);
+            let limits = (memory_bytes > 0 || cpu_quota_us > 0 || pids_limit > 0).then_some(
+                ResourceLimits {
+                    memory_bytes,
+                    cpu_quota_us,
+                    cpu_period_us,
+                    pids_limit,
+                },
+            );
+            let rootfs = args
+                .rootfs
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let image = args.image.unwrap_or_default();
+            let workdir = args.workdir.unwrap_or_default();
+
+            let nodes = args
+                .names
+                .into_iter()
+                .map(|name| CreateNodeRequest {
+                    name,
+                    hostname: String::new(),
+                    rootfs: rootfs.clone(),
+                    image: image.clone(),
+                    command: args.command.clone(),
+                    env: args.env.clone(),
+                    workdir: workdir.clone(),
+                    mounts: Vec::new(),
+                    limits,
+                })
+                .collect();
+
+            let res = client
+                .batch_create_nodes(BatchCreateNodesRequest {
+                    nodes,
+                    auto_start: !args.no_start,
+                })
+                .await?
+                .into_inner();
+
+            let mut failed = false;
+            for r in res.results {
+                if r.error.is_empty() {
+                    println!("{} -> {} (pid {})", r.name, r.node_id, r.pid);
+                } else {
+                    eprintln!("{} -> ERROR: {}", r.name, r.error);
+                    failed = true;
+                }
+            }
+            Ok(if failed { 1 } else { 0 })
+        }
         Commands::Ps(args) => {
             let mut client = NodeServiceClient::new(channel);
             let res = client
@@ -239,6 +301,42 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
             io::stdout().write_all(&res.stdout)?;
             io::stderr().write_all(&res.stderr)?;
             Ok(res.exit_code)
+        }
+        Commands::ExecMany(args) => {
+            let mut client = NodeServiceClient::new(channel);
+            let commands = args
+                .commands
+                .into_iter()
+                .map(|cmd| BatchCommand {
+                    args: vec!["/bin/sh".into(), "-c".into(), cmd],
+                })
+                .collect();
+            let res = client
+                .batch_exec(BatchExecRequest {
+                    node_ids: args.nodes,
+                    commands,
+                    env: args.env,
+                    workdir: args.workdir.unwrap_or_default(),
+                })
+                .await?
+                .into_inner();
+
+            let mut worst_code = 0;
+            for r in res.results {
+                let display_cmd = r.command.last().cloned().unwrap_or_default();
+                println!("==> [{}] $ {}", r.node_id, display_cmd);
+                if !r.error.is_empty() {
+                    eprintln!("ERROR: {}", r.error);
+                    worst_code = 125;
+                } else {
+                    io::stdout().write_all(&r.stdout)?;
+                    io::stderr().write_all(&r.stderr)?;
+                    if r.exit_code != 0 && worst_code == 0 {
+                        worst_code = r.exit_code;
+                    }
+                }
+            }
+            Ok(worst_code)
         }
         Commands::Logs(args) => {
             use futures_util::StreamExt;
@@ -457,6 +555,41 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                         println!("{}", l.link_id);
                     }
                     Ok(0)
+                }
+                LinkCommands::CreateMany { specs, mtu } => {
+                    let mut links = Vec::with_capacity(specs.len());
+                    for raw in specs {
+                        let p = parse_batch_link_spec(&raw)?;
+                        links.push(CreateLinkRequest {
+                            node_a: p.node_a,
+                            if_a: p.if_a,
+                            ip_a: p.ip_a,
+                            node_b: p.node_b,
+                            if_b: p.if_b,
+                            ip_b: p.ip_b,
+                            mtu: mtu.unwrap_or(0),
+                        });
+                    }
+                    let res = client
+                        .batch_create_links(BatchCreateLinksRequest { links })
+                        .await?
+                        .into_inner();
+
+                    let mut failed = false;
+                    for r in res.results {
+                        if r.error.is_empty() {
+                            if let Some(l) = r.link {
+                                println!(
+                                    "{} ({}:{} <-> {}:{})",
+                                    l.link_id, l.node_a, l.if_a, l.node_b, l.if_b
+                                );
+                            }
+                        } else {
+                            eprintln!("ERROR: {}", r.error);
+                            failed = true;
+                        }
+                    }
+                    Ok(if failed { 1 } else { 0 })
                 }
                 LinkCommands::Attach {
                     node,

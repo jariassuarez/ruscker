@@ -8,6 +8,7 @@ service LinkService {
   rpc UpdateLink(UpdateLinkRequest) returns (UpdateLinkResponse);
   rpc DeleteLink(DeleteLinkRequest) returns (DeleteLinkResponse);
   rpc ListLinks(ListLinksRequest) returns (ListLinksResponse);
+  rpc BatchCreateLinks(BatchCreateLinksRequest) returns (BatchCreateLinksResponse);
 }
 
 enum LinkKind {
@@ -85,4 +86,17 @@ message UpdateLinkRequest {
 
 message UpdateLinkResponse {
   LinkSummary link = 1;
+}
+
+message BatchCreateLinksRequest {
+  repeated CreateLinkRequest links = 1;
+}
+
+message BatchLinkResult {
+  LinkSummary link = 1;
+  string error = 2;
+}
+
+message BatchCreateLinksResponse {
+  repeated BatchLinkResult results = 1;
 }

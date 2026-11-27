@@ -45,10 +45,14 @@ pub struct Cli {
 pub enum Commands {
     /// Create and start a new isolated node
     Run(RunArgs),
+    /// Create (and optionally start) one or many nodes in a single batch gRPC call
+    CreateMany(CreateManyArgs),
     /// List nodes
     Ps(PsArgs),
     /// Execute a command inside a running node
     Exec(ExecArgs),
+    /// Execute one or many commands across one or many running nodes over gRPC
+    ExecMany(ExecManyArgs),
     /// Stop a running node
     Stop(StopArgs),
     /// Remove a node
@@ -150,6 +154,15 @@ pub enum LinkCommands {
         #[arg(long)]
         ip_b: Option<String>,
         /// Optional MTU (e.g. 1500)
+        #[arg(long)]
+        mtu: Option<u32>,
+    },
+    /// Create one or many direct P2P veth links in a single batch gRPC call
+    CreateMany {
+        /// Link specs: "<nodeA>:<ifA>[=<ipA/prefix>]--<nodeB>:<ifB>[=<ipB/prefix>]"
+        #[arg(long = "spec", required = true)]
+        specs: Vec<String>,
+        /// Optional MTU applied to all links in the batch
         #[arg(long)]
         mtu: Option<u32>,
     },
@@ -276,6 +289,68 @@ pub struct RunArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct CreateManyArgs {
+    /// Node names (comma-separated or repeated: --names r1,r2,r3)
+    #[arg(long = "names", value_delimiter = ',', required = true)]
+    pub names: Vec<String>,
+
+    /// Local image reference (<name>:<tag>)
+    #[arg(long, conflicts_with = "rootfs")]
+    pub image: Option<String>,
+
+    /// Raw rootfs directory path
+    #[arg(long, conflicts_with = "image")]
+    pub rootfs: Option<PathBuf>,
+
+    /// Environment variables (KEY=VALUE)
+    #[arg(short = 'e', long = "env")]
+    pub env: Vec<String>,
+
+    /// Working directory inside each node
+    #[arg(short = 'w', long = "workdir")]
+    pub workdir: Option<String>,
+
+    /// Memory limit per node (e.g. 64m)
+    #[arg(long)]
+    pub memory: Option<String>,
+
+    /// CPU quota per node (e.g. 0.5)
+    #[arg(long)]
+    pub cpus: Option<String>,
+
+    /// Max processes per node
+    #[arg(long = "pids-limit")]
+    pub pids_limit: Option<u64>,
+
+    /// Only create nodes without starting them
+    #[arg(long = "no-start", default_value_t = false)]
+    pub no_start: bool,
+
+    /// Command and arguments to run in each node
+    #[arg(trailing_var_arg = true)]
+    pub command: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct ExecManyArgs {
+    /// Target node names or IDs (comma-separated or repeated: --nodes r1,r2)
+    #[arg(long = "nodes", value_delimiter = ',', required = true)]
+    pub nodes: Vec<String>,
+
+    /// Shell commands to execute on each target node (repeatable: --cmd "hostname" --cmd "id")
+    #[arg(long = "cmd", required = true)]
+    pub commands: Vec<String>,
+
+    /// Environment variables (KEY=VALUE)
+    #[arg(short = 'e', long = "env")]
+    pub env: Vec<String>,
+
+    /// Working directory inside each node
+    #[arg(short = 'w', long = "workdir")]
+    pub workdir: Option<String>,
+}
+
+#[derive(Debug, Args)]
 pub struct LogsArgs {
     /// Follow live log output while the node is running
     #[arg(short = 'f', long = "follow", default_value_t = false)]
@@ -376,11 +451,52 @@ pub fn parse_link_endpoint(spec: &str) -> Result<(String, String), String> {
     Ok((node.to_string(), ifname.to_string()))
 }
 
+/// Parsed batch link specification (`nodeA:ifA[=ipA]--nodeB:ifB[=ipB]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedBatchLink {
+    pub node_a: String,
+    pub if_a: String,
+    pub ip_a: String,
+    pub node_b: String,
+    pub if_b: String,
+    pub ip_b: String,
+}
+
+/// Parse `<nodeA>:<ifA>[=<ipA>]--<nodeB>:<ifB>[=<ipB>]`.
+pub fn parse_batch_link_spec(spec: &str) -> Result<ParsedBatchLink, String> {
+    let Some((left, right)) = spec.split_once("--") else {
+        return Err(format!(
+            "invalid link spec '{spec}': expected <nodeA>:<ifA>[=<ipA>]--<nodeB>:<ifB>[=<ipB>]"
+        ));
+    };
+    let (ep_a, ip_a) = match left.split_once('=') {
+        Some((ep, ip)) => (ep, ip.to_string()),
+        None => (left, String::new()),
+    };
+    let (ep_b, ip_b) = match right.split_once('=') {
+        Some((ep, ip)) => (ep, ip.to_string()),
+        None => (right, String::new()),
+    };
+    let (node_a, if_a) = parse_link_endpoint(ep_a)?;
+    let (node_b, if_b) = parse_link_endpoint(ep_b)?;
+    Ok(ParsedBatchLink {
+        node_a,
+        if_a,
+        ip_a,
+        node_b,
+        if_b,
+        ip_b,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use clap::Parser;
 
-    use super::{parse_bind_mount, parse_link_endpoint, Cli, Commands, DEFAULT_ENDPOINT};
+    use super::{
+        parse_batch_link_spec, parse_bind_mount, parse_link_endpoint, Cli, Commands,
+        DEFAULT_ENDPOINT,
+    };
 
     #[test]
     fn parses_run_subcommand_with_flags() {
@@ -436,5 +552,22 @@ mod tests {
         assert!(parse_link_endpoint("missing_colon").is_err());
         assert!(parse_link_endpoint(":eth1").is_err());
         assert!(parse_link_endpoint("a:b:c").is_err());
+    }
+
+    #[test]
+    fn parses_batch_link_spec_with_and_without_ips() {
+        let with_ips = parse_batch_link_spec("r1:eth1=10.0.0.1/30--r2:eth1=10.0.0.2/30").unwrap();
+        assert_eq!(with_ips.node_a, "r1");
+        assert_eq!(with_ips.if_a, "eth1");
+        assert_eq!(with_ips.ip_a, "10.0.0.1/30");
+        assert_eq!(with_ips.node_b, "r2");
+        assert_eq!(with_ips.if_b, "eth1");
+        assert_eq!(with_ips.ip_b, "10.0.0.2/30");
+
+        let no_ips = parse_batch_link_spec("r1:eth2--r3:eth1").unwrap();
+        assert_eq!(no_ips.ip_a, "");
+        assert_eq!(no_ips.ip_b, "");
+
+        assert!(parse_batch_link_spec("r1:eth1-r2:eth1").is_err());
     }
 }
