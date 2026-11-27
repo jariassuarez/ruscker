@@ -280,3 +280,12 @@ pub trait BuildOps: Send + Sync {
         workdir: &str,
     ) -> DomainResult<(String, Vec<u8>)>;
 }
+
+/// Port for pulling OCI images from remote container registries.
+pub trait RegistryOps: Send + Sync {
+    fn pull_image(
+        &self,
+        reference: &str,
+        image_store: &dyn ImageStore,
+    ) -> DomainResult<ImageManifest>;
+}

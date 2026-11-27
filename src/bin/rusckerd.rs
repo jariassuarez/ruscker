@@ -26,6 +26,7 @@ use ruscker::sys::id::RandomIdGenerator;
 use ruscker::sys::image_store::FsImageStore;
 use ruscker::sys::net_store::{JsonLinkStore, JsonNetworkStore};
 use ruscker::sys::network::LinuxNetOps;
+use ruscker::sys::oci::OciRegistryClient;
 use ruscker::sys::overlay::LinuxOverlayOps;
 use ruscker::sys::runtime::LinuxRuntime;
 use ruscker::sys::store::JsonNodeStore;
@@ -80,6 +81,7 @@ async fn run_daemon(args: DaemonArgs) -> Result<(), Box<dyn std::error::Error>> 
     );
     let image_manager = Arc::new(ImageManager::new(image_store.clone(), node_store.clone()));
     let build_ops = Arc::new(LinuxBuildOps::discover(args.root.clone())?);
+    let registry_ops = Arc::new(OciRegistryClient::new(args.root.clone()));
     let network_manager = Arc::new(NetworkManager::new(net_store.clone(), net_ops.clone()));
     let link_manager = Arc::new(LinkManager::new(
         link_store, node_store, net_store, net_ops, id_gen,
@@ -87,7 +89,9 @@ async fn run_daemon(args: DaemonArgs) -> Result<(), Box<dyn std::error::Error>> 
 
     let node_service = NodeServiceServer::new(NodeGrpcService::new(node_manager));
     let image_service = ImageServiceServer::new(
-        ImageGrpcService::new(image_manager).with_builder(image_store, build_ops),
+        ImageGrpcService::new(image_manager)
+            .with_builder(image_store, build_ops)
+            .with_registry(registry_ops),
     );
     let network_service = NetworkServiceServer::new(NetworkGrpcService::new(network_manager));
     let link_service = LinkServiceServer::new(LinkGrpcService::new(link_manager));

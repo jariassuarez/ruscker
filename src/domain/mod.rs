@@ -6,5 +6,6 @@ pub mod ipam;
 pub mod link;
 pub mod network;
 pub mod node;
+pub mod oci;
 pub mod ports;
 pub mod security;
