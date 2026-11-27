@@ -6,6 +6,7 @@ service ImageService {
   rpc ImportImage(ImportImageRequest) returns (ImportImageResponse);
   rpc ListImages(ListImagesRequest) returns (ListImagesResponse);
   rpc RemoveImage(RemoveImageRequest) returns (RemoveImageResponse);
+  rpc BuildImage(BuildImageRequest) returns (stream BuildProgress);
 }
 
 message ImageSummary {
@@ -37,4 +38,17 @@ message RemoveImageRequest {
 
 message RemoveImageResponse {
   string reference = 1;
+}
+
+message BuildImageRequest {
+  string context_dir = 1;
+  string rusckerfile_path = 2;
+  string reference = 3;
+}
+
+message BuildProgress {
+  string step = 1;
+  string log = 2;
+  bool done = 3;
+  ImageSummary image = 4;
 }
