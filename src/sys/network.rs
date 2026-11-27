@@ -7,7 +7,9 @@ use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::error::{DomainError, DomainResult};
+use crate::domain::ipam::PortMapping;
 use crate::domain::ports::{BridgeAttachSpec, NetOps, P2pVethSpec};
+use crate::sys::nftables;
 
 /// Wire payload passed from `rusckerd` to `ruscker-init net-config` over stdin.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -418,5 +420,28 @@ impl NetOps for LinuxNetOps {
             }
             Ok(())
         })
+    }
+
+    fn enable_nat(&self, bridge_name: &str, subnet: &str) -> DomainResult<()> {
+        nftables::enable_bridge_nat(bridge_name, subnet)
+    }
+
+    fn disable_nat(&self, bridge_name: &str) -> DomainResult<()> {
+        nftables::delete_rules_by_comment("postrouting", &format!("nat:{bridge_name}"))
+    }
+
+    fn add_port_forward(
+        &self,
+        link_id: &str,
+        container_ip: Ipv4Addr,
+        mapping: PortMapping,
+    ) -> DomainResult<()> {
+        nftables::add_port_forward(link_id, container_ip, mapping)
+    }
+
+    fn remove_port_forwards(&self, link_id: &str) -> DomainResult<()> {
+        let tag = format!("link:{link_id}");
+        let _ = nftables::delete_rules_by_comment("prerouting", &tag);
+        nftables::delete_rules_by_comment("output", &tag)
     }
 }

@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::domain::error::{DomainError, DomainResult};
-use crate::domain::ipam::Ipv4Cidr;
+use crate::domain::ipam::{parse_port_mapping, render_etc_hosts, Ipv4Cidr, PortMapping};
 use crate::domain::ports::{
     BridgeAttachSpec, IdGenerator, LinkKind, LinkRecord, LinkStore, NetOps, NetworkStore,
     NodeStatus, NodeStore, P2pVethSpec,
@@ -103,6 +103,7 @@ where
             network_name: None,
             host_veth: None,
             mtu: spec.mtu,
+            ports: Vec::new(),
         };
 
         if let Err(err) = self.links.insert(record.clone()) {
@@ -118,9 +119,15 @@ where
         node_id_or_name: &str,
         network_name: &str,
         if_name: Option<&str>,
+        ports: &[String],
     ) -> DomainResult<LinkRecord> {
         let target_if = if_name.filter(|s| !s.is_empty()).unwrap_or("eth0");
         validate_ifname(target_if)?;
+
+        let parsed_ports: Vec<PortMapping> = ports
+            .iter()
+            .map(|p| parse_port_mapping(p))
+            .collect::<DomainResult<Vec<_>>>()?;
 
         let node = self.nodes.get(node_id_or_name)?;
         let pid = require_running_pid(&node)?;
@@ -154,14 +161,26 @@ where
 
         self.net.attach_to_bridge(&attach_spec)?;
 
+        for mapping in &parsed_ports {
+            if let Err(err) = self.net.add_port_forward(&link_id, ip, *mapping) {
+                let _ = self.net.remove_port_forwards(&link_id);
+                let _ = self.net.delete_host_link(&host_veth);
+                return Err(err);
+            }
+        }
+
         network.leases.insert(node.node_id.clone(), ip);
         if let Err(err) = self.networks.update(network.clone()) {
+            let _ = self.net.remove_port_forwards(&link_id);
             let _ = self.net.delete_host_link(&host_veth);
             return Err(err);
         }
 
+        // Best-effort update of /etc/hosts inside attached nodes on this bridge.
+        self.sync_bridge_etc_hosts(&network);
+
         let record = LinkRecord {
-            link_id,
+            link_id: link_id.clone(),
             kind: LinkKind::Bridge,
             node_a: node.node_id.clone(),
             if_a: target_if.to_string(),
@@ -172,9 +191,11 @@ where
             network_name: Some(network.name.clone()),
             host_veth: Some(host_veth.clone()),
             mtu: None,
+            ports: ports.to_vec(),
         };
 
         if let Err(err) = self.links.insert(record.clone()) {
+            let _ = self.net.remove_port_forwards(&link_id);
             let _ = self.net.delete_host_link(&host_veth);
             network.leases.remove(&node.node_id);
             let _ = self.networks.update(network);
@@ -182,6 +203,27 @@ where
         }
 
         Ok(record)
+    }
+
+    fn sync_bridge_etc_hosts(&self, network: &crate::domain::ports::NetworkRecord) {
+        let mut entries = Vec::new();
+        for (nid, ip) in &network.leases {
+            if let Ok(n) = self.nodes.get(nid) {
+                entries.push((n.name.clone(), *ip));
+                if n.hostname != n.name {
+                    entries.push((n.hostname.clone(), *ip));
+                }
+            }
+        }
+        let hosts_txt = render_etc_hosts(&entries);
+        for nid in network.leases.keys() {
+            if let Ok(n) = self.nodes.get(nid) {
+                let hosts_path = n.rootfs.join("etc/hosts");
+                if hosts_path.parent().map(|p| p.is_dir()).unwrap_or(false) {
+                    let _ = std::fs::write(hosts_path, &hosts_txt);
+                }
+            }
+        }
     }
 
     pub fn delete_link(&self, link_id: &str) -> DomainResult<String> {
@@ -196,13 +238,17 @@ where
                 }
             }
             LinkKind::Bridge => {
+                if !link.ports.is_empty() {
+                    let _ = self.net.remove_port_forwards(link_id);
+                }
                 if let Some(ref hv) = link.host_veth {
                     let _ = self.net.delete_host_link(hv);
                 }
                 if let Some(ref net_name) = link.network_name {
                     if let Ok(mut net) = self.networks.get(net_name) {
                         net.leases.remove(&link.node_a);
-                        let _ = self.networks.update(net);
+                        let _ = self.networks.update(net.clone());
+                        self.sync_bridge_etc_hosts(&net);
                     }
                 }
             }
@@ -393,13 +439,16 @@ mod tests {
 
         let net_mgr = NetworkManager::new(nets.clone(), net_ops.clone());
         net_mgr
-            .create_network("br0", Some("172.25.0.0/24"))
+            .create_network("br0", Some("172.25.0.0/24"), false)
             .unwrap();
 
         let link_mgr = LinkManager::new(links, nodes, nets, net_ops, ids);
-        let l1 = link_mgr.attach_bridge("app-a", "br0", None).unwrap();
-        let l2 = link_mgr.attach_bridge("app-b", "br0", None).unwrap();
+        let l1 = link_mgr
+            .attach_bridge("app-a", "br0", None, &["8080:80".into()])
+            .unwrap();
+        let l2 = link_mgr.attach_bridge("app-b", "br0", None, &[]).unwrap();
         assert_eq!(l1.ip_a.as_deref(), Some("172.25.0.2/24"));
+        assert_eq!(l1.ports, vec!["8080:80"]);
         assert_eq!(l2.ip_a.as_deref(), Some("172.25.0.3/24"));
 
         // Network cannot be removed while attached

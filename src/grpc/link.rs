@@ -66,7 +66,12 @@ where
         let if_name = (!req.if_name.is_empty()).then_some(req.if_name);
         let mgr = Arc::clone(&self.manager);
         let record = tokio::task::spawn_blocking(move || {
-            mgr.attach_bridge(&req.node_id, &req.network_name, if_name.as_deref())
+            mgr.attach_bridge(
+                &req.node_id,
+                &req.network_name,
+                if_name.as_deref(),
+                &req.ports,
+            )
         })
         .await
         .map_err(|e| Status::internal(e.to_string()))?
@@ -125,6 +130,7 @@ fn to_proto_link(r: LinkRecord) -> LinkSummary {
         ip_b: r.ip_b.unwrap_or_default(),
         network_name: r.network_name.unwrap_or_default(),
         mtu: r.mtu.unwrap_or(0),
+        ports: r.ports,
     }
 }
 

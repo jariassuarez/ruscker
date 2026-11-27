@@ -21,7 +21,12 @@ where
         Self { store, net }
     }
 
-    pub fn create_network(&self, name: &str, subnet: Option<&str>) -> DomainResult<NetworkRecord> {
+    pub fn create_network(
+        &self,
+        name: &str,
+        subnet: Option<&str>,
+        enable_nat: bool,
+    ) -> DomainResult<NetworkRecord> {
         validate_network_name(name)?;
 
         let existing = self.store.list()?;
@@ -54,6 +59,12 @@ where
         let canonical_subnet = format!("{}/{}", cidr.network_addr(), cidr.prefix);
 
         self.net.create_bridge(&bridge_name, gateway, cidr.prefix)?;
+        if enable_nat {
+            if let Err(err) = self.net.enable_nat(&bridge_name, &canonical_subnet) {
+                let _ = self.net.delete_bridge(&bridge_name);
+                return Err(err);
+            }
+        }
 
         let record = NetworkRecord {
             name: name.to_string(),
@@ -61,10 +72,14 @@ where
             subnet: canonical_subnet,
             gateway,
             prefix: cidr.prefix,
+            nat_enabled: enable_nat,
             leases: BTreeMap::new(),
         };
 
         if let Err(err) = self.store.insert(record.clone()) {
+            if enable_nat {
+                let _ = self.net.disable_nat(&bridge_name);
+            }
             let _ = self.net.delete_bridge(&bridge_name);
             return Err(err);
         }
@@ -83,6 +98,9 @@ where
                 "network '{name}' still has {} attached node(s)",
                 net.leases.len()
             )));
+        }
+        if net.nat_enabled {
+            let _ = self.net.disable_nat(&net.bridge_name);
         }
         self.net.delete_bridge(&net.bridge_name)?;
         self.store.remove(name)?;
@@ -307,18 +325,21 @@ mod tests {
         let net = Arc::new(FakeNetOps::default());
         let mgr = NetworkManager::new(store, net.clone());
 
-        let n1 = mgr.create_network("lab1", Some("172.25.0.0/24")).unwrap();
+        let n1 = mgr
+            .create_network("lab1", Some("172.25.0.0/24"), true)
+            .unwrap();
         assert_eq!(n1.bridge_name, "rbr-lab1");
         assert_eq!(n1.gateway.to_string(), "172.25.0.1");
+        assert!(n1.nat_enabled);
 
         // Overlapping subnet rejected
         assert!(matches!(
-            mgr.create_network("lab2", Some("172.25.0.0/25")),
+            mgr.create_network("lab2", Some("172.25.0.0/25"), false),
             Err(DomainError::AlreadyExists(_))
         ));
 
         // Auto-allocated subnet succeeds
-        let n2 = mgr.create_network("auto1", None).unwrap();
+        let n2 = mgr.create_network("auto1", None, false).unwrap();
         assert_eq!(n2.subnet, "172.21.0.0/24");
         assert_eq!(mgr.list_networks().unwrap().len(), 2);
 

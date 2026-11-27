@@ -26,6 +26,7 @@ message LinkSummary {
   string ip_b = 8;
   string network_name = 9;
   uint32 mtu = 10;
+  repeated string ports = 11;
 }
 
 message CreateLinkRequest {
@@ -46,6 +47,7 @@ message AttachBridgeRequest {
   string node_id = 1;
   string network_name = 2;
   string if_name = 3;
+  repeated string ports = 4;
 }
 
 message AttachBridgeResponse {

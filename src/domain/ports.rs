@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::cgroup::ResourceLimits;
 use crate::domain::error::DomainResult;
+use crate::domain::ipam::PortMapping;
 
 /// Default container configuration embedded in an image manifest (Spec 0003).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +157,8 @@ pub struct NetworkRecord {
     pub subnet: String,
     pub gateway: Ipv4Addr,
     pub prefix: u8,
+    #[serde(default)]
+    pub nat_enabled: bool,
     /// Map of `node_id -> allocated IPv4 address`.
     pub leases: BTreeMap<String, Ipv4Addr>,
 }
@@ -181,6 +184,8 @@ pub struct LinkRecord {
     pub network_name: Option<String>,
     pub host_veth: Option<String>,
     pub mtu: Option<u32>,
+    #[serde(default)]
+    pub ports: Vec<String>,
 }
 
 /// Parameters for creating a direct container-to-container point-to-point `veth` link.
@@ -216,6 +221,23 @@ pub trait NetOps: Send + Sync {
     fn attach_to_bridge(&self, spec: &BridgeAttachSpec) -> DomainResult<()>;
     fn delete_netns_link(&self, pid: i32, if_name: &str) -> DomainResult<()>;
     fn delete_host_link(&self, if_name: &str) -> DomainResult<()>;
+    fn enable_nat(&self, _bridge_name: &str, _subnet: &str) -> DomainResult<()> {
+        Ok(())
+    }
+    fn disable_nat(&self, _bridge_name: &str) -> DomainResult<()> {
+        Ok(())
+    }
+    fn add_port_forward(
+        &self,
+        _link_id: &str,
+        _container_ip: Ipv4Addr,
+        _mapping: PortMapping,
+    ) -> DomainResult<()> {
+        Ok(())
+    }
+    fn remove_port_forwards(&self, _link_id: &str) -> DomainResult<()> {
+        Ok(())
+    }
 }
 
 /// Port for persisting bridge network metadata & IPAM leases.
