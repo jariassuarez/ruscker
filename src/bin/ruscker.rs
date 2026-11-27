@@ -68,6 +68,7 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                     name,
                     hostname: args.hostname.unwrap_or_default(),
                     rootfs: args.rootfs.to_string_lossy().into_owned(),
+                    image: String::new(),
                     command: args.command,
                     env: args.env,
                     workdir: args.workdir.unwrap_or_default(),
