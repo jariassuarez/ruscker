@@ -16,6 +16,7 @@ use ruscker::grpc::image::ImageGrpcService;
 use ruscker::grpc::link::LinkGrpcService;
 use ruscker::grpc::network::NetworkGrpcService;
 use ruscker::grpc::node::NodeGrpcService;
+use ruscker::grpc::tls::{load_server_tls, ServerTlsPaths};
 use ruscker::proto::v1::image_service_server::ImageServiceServer;
 use ruscker::proto::v1::link_service_server::LinkServiceServer;
 use ruscker::proto::v1::network_service_server::NetworkServiceServer;
@@ -49,6 +50,18 @@ struct DaemonArgs {
     /// State root directory
     #[arg(long, default_value = "/var/lib/ruscker")]
     root: PathBuf,
+
+    /// Server TLS certificate PEM path (for TCP --listen)
+    #[arg(long)]
+    tls_cert: Option<PathBuf>,
+
+    /// Server TLS private key PEM path (for TCP --listen)
+    #[arg(long)]
+    tls_key: Option<PathBuf>,
+
+    /// Client CA certificate PEM path to enforce mutual TLS (mTLS)
+    #[arg(long)]
+    tls_ca: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -97,8 +110,19 @@ async fn run_daemon(args: DaemonArgs) -> Result<(), Box<dyn std::error::Error>> 
     let link_service = LinkServiceServer::new(LinkGrpcService::new(link_manager));
 
     if let Some(addr) = args.listen {
-        eprintln!("rusckerd listening on tcp://{addr}");
-        Server::builder()
+        let tls = load_server_tls(&ServerTlsPaths {
+            cert: args.tls_cert,
+            key: args.tls_key,
+            client_ca: args.tls_ca,
+        })?;
+        let mut builder = Server::builder();
+        if let Some(tls_cfg) = tls {
+            builder = builder.tls_config(tls_cfg)?;
+            eprintln!("rusckerd listening on https://{addr} (TLS/mTLS enabled)");
+        } else {
+            eprintln!("rusckerd listening on tcp://{addr}");
+        }
+        builder
             .add_service(node_service)
             .add_service(image_service)
             .add_service(network_service)

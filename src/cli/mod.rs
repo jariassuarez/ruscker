@@ -21,6 +21,22 @@ pub struct Cli {
     #[arg(long, global = true, default_value = DEFAULT_ENDPOINT)]
     pub endpoint: String,
 
+    /// CA certificate PEM path for verifying remote TLS daemon
+    #[arg(long, global = true)]
+    pub tls_ca: Option<PathBuf>,
+
+    /// Client certificate PEM path for mTLS authentication
+    #[arg(long, global = true)]
+    pub tls_cert: Option<PathBuf>,
+
+    /// Client private key PEM path for mTLS authentication
+    #[arg(long, global = true)]
+    pub tls_key: Option<PathBuf>,
+
+    /// Expected TLS server domain name (SNI)
+    #[arg(long, global = true)]
+    pub tls_domain: Option<String>,
+
     #[command(subcommand)]
     pub command: Commands,
 }

@@ -13,6 +13,7 @@ use ruscker::cli::{
 };
 use ruscker::domain::cgroup::{parse_cpus_limit, parse_memory_limit, DEFAULT_CPU_PERIOD_US};
 use ruscker::domain::topology::parse_topology_yaml;
+use ruscker::grpc::tls::{load_client_tls, ClientTlsPaths};
 use ruscker::proto::v1::image_service_client::ImageServiceClient;
 use ruscker::proto::v1::link_service_client::LinkServiceClient;
 use ruscker::proto::v1::network_service_client::NetworkServiceClient;
@@ -39,7 +40,10 @@ async fn main() {
     std::process::exit(exit_code);
 }
 
-async fn connect_channel(endpoint: &str) -> Result<Channel, Box<dyn std::error::Error>> {
+async fn connect_channel(
+    endpoint: &str,
+    tls_paths: &ClientTlsPaths,
+) -> Result<Channel, Box<dyn std::error::Error>> {
     if let Some(socket_path) = endpoint.strip_prefix("unix://") {
         let path = PathBuf::from(socket_path);
         let channel = Endpoint::try_from("http://[::]:50051")?
@@ -53,14 +57,22 @@ async fn connect_channel(endpoint: &str) -> Result<Channel, Box<dyn std::error::
             .await?;
         Ok(channel)
     } else {
-        Ok(Endpoint::from_shared(endpoint.to_string())?
-            .connect()
-            .await?)
+        let mut ep = Endpoint::from_shared(endpoint.to_string())?;
+        if let Some(tls_cfg) = load_client_tls(tls_paths)? {
+            ep = ep.tls_config(tls_cfg)?;
+        }
+        Ok(ep.connect().await?)
     }
 }
 
 async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
-    let channel = connect_channel(&cli.endpoint).await?;
+    let tls_paths = ClientTlsPaths {
+        ca: cli.tls_ca,
+        cert: cli.tls_cert,
+        key: cli.tls_key,
+        domain: cli.tls_domain,
+    };
+    let channel = connect_channel(&cli.endpoint, &tls_paths).await?;
 
     match cli.command {
         Commands::Run(args) => {
