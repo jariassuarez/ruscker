@@ -2,6 +2,7 @@ pub mod image;
 pub mod link;
 pub mod network;
 pub mod node;
+pub mod tls;
 
 use tonic::Status;
 
