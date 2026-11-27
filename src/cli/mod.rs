@@ -78,6 +78,9 @@ pub enum NetCommands {
         /// Optional IPv4 CIDR subnet (e.g. 172.25.0.0/24)
         #[arg(long)]
         subnet: Option<String>,
+        /// Enable outbound NAT masquerading via nftables
+        #[arg(long, default_value_t = false)]
+        nat: bool,
     },
     /// List bridge networks
     Ls,
@@ -121,6 +124,9 @@ pub enum LinkCommands {
         /// Optional interface name inside node (defaults to eth0)
         #[arg(long)]
         if_name: Option<String>,
+        /// Publish host:container TCP ports via nftables DNAT (e.g. -p 8080:80)
+        #[arg(short = 'p', long = "publish")]
+        ports: Vec<String>,
     },
     /// List active links
     Ls {

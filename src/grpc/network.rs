@@ -34,11 +34,12 @@ where
         let req = request.into_inner();
         let mgr = Arc::clone(&self.manager);
         let subnet = (!req.subnet.is_empty()).then_some(req.subnet);
-        let record =
-            tokio::task::spawn_blocking(move || mgr.create_network(&req.name, subnet.as_deref()))
-                .await
-                .map_err(|e| Status::internal(e.to_string()))?
-                .map_err(map_domain_error)?;
+        let record = tokio::task::spawn_blocking(move || {
+            mgr.create_network(&req.name, subnet.as_deref(), req.enable_nat)
+        })
+        .await
+        .map_err(|e| Status::internal(e.to_string()))?
+        .map_err(map_domain_error)?;
 
         Ok(Response::new(CreateNetworkResponse {
             network: Some(to_proto_network(record)),
@@ -82,6 +83,7 @@ fn to_proto_network(r: NetworkRecord) -> NetworkSummary {
         subnet: r.subnet,
         gateway: r.gateway.to_string(),
         attached_nodes: r.leases.len() as u32,
+        nat_enabled: r.nat_enabled,
     }
 }
 
@@ -109,6 +111,7 @@ mod tests {
             .create_network(Request::new(CreateNetworkRequest {
                 name: "labnet".into(),
                 subnet: "172.25.0.0/24".into(),
+                enable_nat: true,
             }))
             .await
             .unwrap()

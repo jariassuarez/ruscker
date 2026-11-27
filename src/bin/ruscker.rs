@@ -358,11 +358,12 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
         Commands::Net(net) => {
             let mut client = NetworkServiceClient::new(channel);
             match net.command {
-                NetCommands::Create { name, subnet } => {
+                NetCommands::Create { name, subnet, nat } => {
                     let res = client
                         .create_network(CreateNetworkRequest {
                             name,
                             subnet: subnet.unwrap_or_default(),
+                            enable_nat: nat,
                         })
                         .await?
                         .into_inner();
@@ -431,12 +432,14 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                     node,
                     network,
                     if_name,
+                    ports,
                 } => {
                     let res = client
                         .attach_bridge(AttachBridgeRequest {
                             node_id: node,
                             network_name: network,
                             if_name: if_name.unwrap_or_default(),
+                            ports,
                         })
                         .await?
                         .into_inner();
