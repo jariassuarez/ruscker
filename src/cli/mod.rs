@@ -156,6 +156,11 @@ pub enum ImageCommands {
         /// Target image reference (<name>:<tag>)
         reference: String,
     },
+    /// Pull an OCI image from a remote registry (Docker Hub, GHCR, etc.)
+    Pull {
+        /// OCI image reference (e.g. alpine:3.21 or ghcr.io/org/app:v1)
+        reference: String,
+    },
     /// List local images
     Ls,
     /// Remove a local image

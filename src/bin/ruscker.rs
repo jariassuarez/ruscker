@@ -19,8 +19,9 @@ use ruscker::proto::v1::{
     exec_stream_input, exec_stream_output, AttachBridgeRequest, BuildImageRequest,
     CreateLinkRequest, CreateNetworkRequest, CreateNodeRequest, DeleteLinkRequest, ExecRequest,
     ExecStart, ExecStreamInput, ImportImageRequest, LinkKind, ListImagesRequest, ListLinksRequest,
-    ListNetworksRequest, ListNodesRequest, NodeStatus, RemoveImageRequest, RemoveNetworkRequest,
-    RemoveNodeRequest, ResourceLimits, StartNodeRequest, StopNodeRequest, StreamLogsRequest,
+    ListNetworksRequest, ListNodesRequest, NodeStatus, PullImageRequest, RemoveImageRequest,
+    RemoveNetworkRequest, RemoveNodeRequest, ResourceLimits, StartNodeRequest, StopNodeRequest,
+    StreamLogsRequest,
 };
 
 #[tokio::main]
@@ -286,6 +287,21 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                     if let Some(info) = res.image {
                         println!(
                             "{}:{} ({} layer(s))",
+                            info.name,
+                            info.tag,
+                            info.layers.len()
+                        );
+                    }
+                    Ok(0)
+                }
+                ImageCommands::Pull { reference } => {
+                    let res = client
+                        .pull_image(PullImageRequest { reference })
+                        .await?
+                        .into_inner();
+                    if let Some(info) = res.image {
+                        println!(
+                            "Pulled {}:{} ({} layer(s))",
                             info.name,
                             info.tag,
                             info.layers.len()
