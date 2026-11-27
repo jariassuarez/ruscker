@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package ruscker.v1;
+
+service ImageService {
+  rpc ImportImage(ImportImageRequest) returns (ImportImageResponse);
+  rpc ListImages(ListImagesRequest) returns (ListImagesResponse);
+  rpc RemoveImage(RemoveImageRequest) returns (RemoveImageResponse);
+}
+
+message ImageSummary {
+  string name = 1;
+  string tag = 2;
+  repeated string layers = 3;
+  string created_at = 4;
+}
+
+message ImportImageRequest {
+  string tarball_path = 1;
+  string reference = 2;
+}
+
+message ImportImageResponse {
+  ImageSummary image = 1;
+}
+
+message ListImagesRequest {}
+
+message ListImagesResponse {
+  repeated ImageSummary images = 1;
+}
+
+message RemoveImageRequest {
+  string reference = 1;
+  bool force = 2;
+}
+
+message RemoveImageResponse {
+  string reference = 1;
+}
