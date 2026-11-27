@@ -1,8 +1,11 @@
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 
-use tonic::{Request, Response, Status};
+use futures_util::Stream;
+use tonic::{Request, Response, Status, Streaming};
 
+use crate::domain::cgroup::{ResourceLimits as DomainResourceLimits, DEFAULT_CPU_PERIOD_US};
 use crate::domain::node::{CreateNodeSpec, NodeManager};
 use crate::domain::ports::{
     BindMountSpec, IdGenerator, NodeRecord, NodeStatus as DomainNodeStatus, NodeStore, RuntimeOps,
@@ -10,10 +13,11 @@ use crate::domain::ports::{
 use crate::grpc::map_domain_error;
 use crate::proto::v1::node_service_server::NodeService;
 use crate::proto::v1::{
-    BindMount, CreateNodeRequest, CreateNodeResponse, ExecRequest, ExecResponse,
-    InspectNodeRequest, InspectNodeResponse, ListNodesRequest, ListNodesResponse,
-    NodeStatus as ProtoNodeStatus, NodeSummary, RemoveNodeRequest, RemoveNodeResponse,
-    StartNodeRequest, StartNodeResponse, StopNodeRequest, StopNodeResponse,
+    BindMount, CreateNodeRequest, CreateNodeResponse, ExecRequest, ExecResponse, ExecStreamInput,
+    ExecStreamOutput, InspectNodeRequest, InspectNodeResponse, ListNodesRequest, ListNodesResponse,
+    LogChunk, NodeStatus as ProtoNodeStatus, NodeSummary, RemoveNodeRequest, RemoveNodeResponse,
+    ResourceLimits as ProtoResourceLimits, StartNodeRequest, StartNodeResponse, StopNodeRequest,
+    StopNodeResponse, StreamLogsRequest,
 };
 
 pub struct NodeGrpcService<R, S, I> {
@@ -33,11 +37,29 @@ where
     S: NodeStore + 'static,
     I: IdGenerator + 'static,
 {
+    type ExecStreamStream =
+        Pin<Box<dyn Stream<Item = Result<ExecStreamOutput, Status>> + Send + 'static>>;
+    type StreamLogsStream = Pin<Box<dyn Stream<Item = Result<LogChunk, Status>> + Send + 'static>>;
+
     async fn create_node(
         &self,
         request: Request<CreateNodeRequest>,
     ) -> Result<Response<CreateNodeResponse>, Status> {
         let req = request.into_inner();
+        let limits = req
+            .limits
+            .map(|l| DomainResourceLimits {
+                memory_bytes: (l.memory_bytes > 0).then_some(l.memory_bytes),
+                cpu_quota_us: (l.cpu_quota_us > 0).then_some(l.cpu_quota_us),
+                cpu_period_us: if l.cpu_period_us > 0 {
+                    l.cpu_period_us
+                } else {
+                    DEFAULT_CPU_PERIOD_US
+                },
+                pids_limit: (l.pids_limit > 0).then_some(l.pids_limit),
+            })
+            .unwrap_or_default();
+
         let spec = CreateNodeSpec {
             name: req.name,
             hostname: (!req.hostname.is_empty()).then_some(req.hostname),
@@ -55,6 +77,7 @@ where
                     read_only: m.read_only,
                 })
                 .collect(),
+            limits,
         };
 
         let mgr = Arc::clone(&self.manager);
@@ -163,6 +186,12 @@ where
                 })
                 .collect(),
             exit_code: record.exit_code.unwrap_or(0),
+            limits: Some(ProtoResourceLimits {
+                memory_bytes: record.limits.memory_bytes.unwrap_or(0),
+                cpu_quota_us: record.limits.cpu_quota_us.unwrap_or(0),
+                cpu_period_us: record.limits.cpu_period_us,
+                pids_limit: record.limits.pids_limit.unwrap_or(0),
+            }),
         }))
     }
 
@@ -182,6 +211,20 @@ where
             stdout: output.stdout,
             stderr: output.stderr,
         }))
+    }
+
+    async fn exec_stream(
+        &self,
+        _request: Request<Streaming<ExecStreamInput>>,
+    ) -> Result<Response<Self::ExecStreamStream>, Status> {
+        Err(Status::unimplemented("exec_stream not yet implemented"))
+    }
+
+    async fn stream_logs(
+        &self,
+        _request: Request<StreamLogsRequest>,
+    ) -> Result<Response<Self::StreamLogsStream>, Status> {
+        Err(Status::unimplemented("stream_logs not yet implemented"))
     }
 }
 
@@ -242,6 +285,7 @@ mod tests {
                 env: vec!["A=1".into()],
                 workdir: "/".into(),
                 mounts: vec![],
+                limits: None,
             }))
             .await
             .unwrap()
@@ -318,6 +362,7 @@ mod tests {
                 env: vec![],
                 workdir: String::new(),
                 mounts: vec![],
+                limits: None,
             }))
             .await
             .unwrap_err();

@@ -1,3 +1,4 @@
+pub mod cgroup;
 pub mod error;
 pub mod image;
 pub mod ipam;

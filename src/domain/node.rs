@@ -2,11 +2,12 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::domain::cgroup::ResourceLimits;
 use crate::domain::error::{DomainError, DomainResult};
 use crate::domain::image::parse_image_ref;
 use crate::domain::ports::{
-    BindMountSpec, ExecOutput, IdGenerator, ImageStore, NodeRecord, NodeStatus, NodeStore,
-    OverlayOps, RuntimeOps, SpawnSpec,
+    BindMountSpec, CgroupOps, ExecOutput, IdGenerator, ImageStore, NodeRecord, NodeStatus,
+    NodeStore, OverlayOps, RuntimeOps, SpawnSpec,
 };
 
 const SIGTERM: i32 = 15;
@@ -24,6 +25,7 @@ pub struct CreateNodeSpec {
     pub env: Vec<String>,
     pub workdir: Option<PathBuf>,
     pub mounts: Vec<BindMountSpec>,
+    pub limits: ResourceLimits,
 }
 
 /// Pure domain orchestration service for node lifecycle & command execution.
@@ -32,6 +34,8 @@ pub struct NodeManager<R, S, I> {
     store: Arc<S>,
     id_gen: Arc<I>,
     image_overlay: Option<(Arc<dyn ImageStore>, Arc<dyn OverlayOps>)>,
+    cgroups: Option<Arc<dyn CgroupOps>>,
+    logs_root: Option<PathBuf>,
 }
 
 impl<R, S, I> NodeManager<R, S, I>
@@ -46,6 +50,8 @@ where
             store,
             id_gen,
             image_overlay: None,
+            cgroups: None,
+            logs_root: None,
         }
     }
 
@@ -56,6 +62,22 @@ where
     ) -> Self {
         self.image_overlay = Some((image_store, overlay_ops));
         self
+    }
+
+    pub fn with_cgroups(mut self, cgroups: Arc<dyn CgroupOps>) -> Self {
+        self.cgroups = Some(cgroups);
+        self
+    }
+
+    pub fn with_logs_root(mut self, root: PathBuf) -> Self {
+        self.logs_root = Some(root);
+        self
+    }
+
+    pub fn log_dir_for(&self, node_id: &str) -> Option<PathBuf> {
+        self.logs_root
+            .as_ref()
+            .map(|r| r.join("containers").join(node_id).join("logs"))
     }
 
     pub fn create_node(&self, spec: CreateNodeSpec) -> DomainResult<NodeRecord> {
@@ -82,6 +104,9 @@ where
 
         validate_command(&spec.command)?;
         validate_env_list(&spec.env)?;
+        if !spec.limits.is_empty() {
+            spec.limits.validate()?;
+        }
 
         let workdir = match spec.workdir {
             Some(ref w) if !w.as_os_str().is_empty() => {
@@ -124,6 +149,7 @@ where
             rootfs,
             image: image_canonical,
             overlay_mounted,
+            limits: spec.limits,
             command: spec.command,
             env: spec.env,
             workdir,
@@ -161,10 +187,23 @@ where
             env: node.env.clone(),
             workdir: node.workdir.clone(),
             mounts: node.mounts.clone(),
+            log_dir: self.log_dir_for(&node.node_id),
         };
 
         match self.runtime.spawn_node(&spawn_spec) {
             Ok(pid) => {
+                if !node.limits.is_empty() {
+                    if let Some(ref cg) = self.cgroups {
+                        if let Err(err) = cg.apply_limits(&node.node_id, pid, &node.limits) {
+                            let _ = self.runtime.signal_node(pid, SIGKILL);
+                            let _ = cg.remove_cgroup(&node.node_id);
+                            node.status = NodeStatus::Failed;
+                            node.pid = None;
+                            let _ = self.store.update(node);
+                            return Err(err);
+                        }
+                    }
+                }
                 node.status = NodeStatus::Running;
                 node.pid = Some(pid);
                 node.exit_code = None;
@@ -220,6 +259,10 @@ where
                 )));
             }
             self.stop_node(&node.node_id, 5)?;
+        }
+
+        if let Some(ref cg) = self.cgroups {
+            let _ = cg.remove_cgroup(&node.node_id);
         }
 
         if node.overlay_mounted {
@@ -538,6 +581,7 @@ mod tests {
 
     use super::test_support::{FakeRuntime, InMemoryStore, SeqIdGen};
     use super::{CreateNodeSpec, NodeManager};
+    use crate::domain::cgroup::ResourceLimits;
     use crate::domain::error::DomainError;
     use crate::domain::ports::{BindMountSpec, NodeStatus};
 
@@ -561,6 +605,7 @@ mod tests {
             env: vec!["FOO=bar".into()],
             workdir: None,
             mounts: vec![],
+            limits: ResourceLimits::default(),
         }
     }
 
@@ -769,5 +814,45 @@ mod tests {
         // Removing the node unmounts overlay
         mgr.remove_node("ovl-node", false).unwrap();
         assert!(overlay.mounted.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cgroup_limits_applied_on_start_and_removed_on_rm() {
+        use crate::domain::cgroup::test_support::FakeCgroupOps;
+
+        let cg = Arc::new(FakeCgroupOps::default());
+        let (mgr, rt) = make_manager();
+        let mgr = mgr.with_cgroups(cg.clone());
+
+        let mut spec = valid_spec("limited");
+        spec.limits = ResourceLimits {
+            memory_bytes: Some(64 * 1024 * 1024),
+            cpu_quota_us: Some(50_000),
+            cpu_period_us: 100_000,
+            pids_limit: Some(16),
+        };
+
+        let created = mgr.create_node(spec).unwrap();
+        let running = mgr.start_node(&created.node_id).unwrap();
+        assert!(cg.applied.lock().unwrap().contains_key(&running.node_id));
+
+        // Failure to apply cgroups kills spawned pid and marks Failed
+        let mut spec2 = valid_spec("cg-fail");
+        spec2.limits.pids_limit = Some(8);
+        let c2 = mgr.create_node(spec2).unwrap();
+        *cg.fail_apply.lock().unwrap() = true;
+        assert!(matches!(
+            mgr.start_node(&c2.node_id),
+            Err(DomainError::System(_))
+        ));
+        assert!(!rt.signaled.lock().unwrap().is_empty());
+        assert_eq!(
+            mgr.inspect_node(&c2.node_id).unwrap().status,
+            NodeStatus::Failed
+        );
+
+        // Removing the running node with force removes its cgroup
+        mgr.remove_node("limited", true).unwrap();
+        assert!(!cg.applied.lock().unwrap().contains_key(&running.node_id));
     }
 }

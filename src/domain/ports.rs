@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::domain::cgroup::ResourceLimits;
 use crate::domain::error::DomainResult;
 
 /// Default container configuration embedded in an image manifest (Spec 0003).
@@ -68,6 +69,8 @@ pub struct NodeRecord {
     pub image: Option<String>,
     #[serde(default)]
     pub overlay_mounted: bool,
+    #[serde(default)]
+    pub limits: ResourceLimits,
     pub command: Vec<String>,
     pub env: Vec<String>,
     pub workdir: PathBuf,
@@ -87,6 +90,8 @@ pub struct SpawnSpec {
     pub env: Vec<String>,
     pub workdir: PathBuf,
     pub mounts: Vec<BindMountSpec>,
+    #[serde(default)]
+    pub log_dir: Option<PathBuf>,
 }
 
 /// Output captured from a unary command execution inside a running node.
@@ -228,4 +233,10 @@ pub trait LinkStore: Send + Sync {
     fn get(&self, link_id: &str) -> DomainResult<LinkRecord>;
     fn remove(&self, link_id: &str) -> DomainResult<()>;
     fn list(&self) -> DomainResult<Vec<LinkRecord>>;
+}
+
+/// Port for `cgroups v2` resource limits per node.
+pub trait CgroupOps: Send + Sync {
+    fn apply_limits(&self, node_id: &str, pid: i32, limits: &ResourceLimits) -> DomainResult<()>;
+    fn remove_cgroup(&self, node_id: &str) -> DomainResult<()>;
 }

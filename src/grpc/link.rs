@@ -157,6 +157,7 @@ mod tests {
                     rootfs: PathBuf::from("/tmp/r"),
                     image: None,
                     overlay_mounted: false,
+                    limits: Default::default(),
                     command: vec!["/bin/sleep".into(), "60".into()],
                     env: vec![],
                     workdir: PathBuf::from("/"),

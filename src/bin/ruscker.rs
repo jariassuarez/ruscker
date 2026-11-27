@@ -86,6 +86,7 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                     env: args.env,
                     workdir: args.workdir.unwrap_or_default(),
                     mounts,
+                    limits: None,
                 })
                 .await?
                 .into_inner();

@@ -335,6 +335,7 @@ mod tests {
                 rootfs: PathBuf::from("/fake/merged"),
                 image: Some("alpine:3.24".into()),
                 overlay_mounted: true,
+                limits: Default::default(),
                 command: vec!["/bin/sh".into()],
                 env: vec![],
                 workdir: PathBuf::from("/"),
