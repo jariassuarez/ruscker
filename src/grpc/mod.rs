@@ -1,3 +1,5 @@
+pub mod node;
+
 use tonic::Status;
 
 use crate::domain::error::DomainError;
