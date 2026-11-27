@@ -215,16 +215,250 @@ where
 
     async fn exec_stream(
         &self,
-        _request: Request<Streaming<ExecStreamInput>>,
+        request: Request<Streaming<ExecStreamInput>>,
     ) -> Result<Response<Self::ExecStreamStream>, Status> {
-        Err(Status::unimplemented("exec_stream not yet implemented"))
+        use futures_util::StreamExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::process::Command;
+        use tokio::sync::mpsc;
+        use tokio_stream::wrappers::ReceiverStream;
+
+        use crate::proto::v1::{exec_stream_input, exec_stream_output};
+        use crate::sys::runtime::ExecSpec;
+
+        let mut in_stream = request.into_inner();
+        let first = in_stream
+            .next()
+            .await
+            .ok_or_else(|| Status::invalid_argument("missing ExecStart message"))??;
+        let start = match first.payload {
+            Some(exec_stream_input::Payload::Start(s)) => s,
+            _ => {
+                return Err(Status::invalid_argument(
+                    "first ExecStream message must be ExecStart",
+                ))
+            }
+        };
+
+        if start.command.is_empty() {
+            return Err(Status::invalid_argument("exec command must not be empty"));
+        }
+
+        let mgr = Arc::clone(&self.manager);
+        let node_id = start.node_id.clone();
+        let node = tokio::task::spawn_blocking(move || mgr.inspect_node(&node_id))
+            .await
+            .map_err(|e| Status::internal(e.to_string()))?
+            .map_err(map_domain_error)?;
+
+        if node.status != DomainNodeStatus::Running {
+            return Err(Status::failed_precondition(format!(
+                "cannot exec in non-running node '{}'",
+                node.name
+            )));
+        }
+        let target_pid = node
+            .pid
+            .ok_or_else(|| Status::failed_precondition("running node has no pid"))?;
+
+        let init_bin = std::env::var("RUSCKER_INIT_BIN")
+            .map(PathBuf::from)
+            .or_else(|_| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|d| d.join("ruscker-init")))
+                    .ok_or(())
+            })
+            .map_err(|_| Status::internal("failed to locate ruscker-init"))?;
+
+        let exec_spec = ExecSpec {
+            target_pid,
+            command: start.command,
+            env: start.env,
+            workdir: if start.workdir.is_empty() {
+                "/".into()
+            } else {
+                start.workdir
+            },
+        };
+        let payload =
+            serde_json::to_string(&exec_spec).map_err(|e| Status::internal(e.to_string()))?;
+
+        let mut child = Command::new(init_bin)
+            .arg("exec")
+            .env("RUSCKER_EXEC_SPEC", payload)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| Status::internal(format!("spawn ruscker-init exec: {e}")))?;
+
+        let mut child_stdin = child.stdin.take();
+        let mut child_stdout = child.stdout.take();
+        let mut child_stderr = child.stderr.take();
+
+        let (tx, rx) = mpsc::channel::<Result<ExecStreamOutput, Status>>(64);
+
+        // Relay client stdin -> child stdin.
+        tokio::spawn(async move {
+            if let Some(mut stdin) = child_stdin.take() {
+                while let Some(Ok(msg)) = in_stream.next().await {
+                    if let Some(exec_stream_input::Payload::Stdin(data)) = msg.payload {
+                        if stdin.write_all(&data).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                let _ = stdin.shutdown().await;
+            }
+        });
+
+        // Relay child stdout -> gRPC stream.
+        let tx_out = tx.clone();
+        let out_handle = tokio::spawn(async move {
+            if let Some(mut stdout) = child_stdout.take() {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = stdout.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let msg = ExecStreamOutput {
+                        payload: Some(exec_stream_output::Payload::Stdout(buf[..n].to_vec())),
+                    };
+                    if tx_out.send(Ok(msg)).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+
+        // Relay child stderr -> gRPC stream.
+        let tx_err = tx.clone();
+        let err_handle = tokio::spawn(async move {
+            if let Some(mut stderr) = child_stderr.take() {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = stderr.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let msg = ExecStreamOutput {
+                        payload: Some(exec_stream_output::Payload::Stderr(buf[..n].to_vec())),
+                    };
+                    if tx_err.send(Ok(msg)).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+
+        // Wait for process exit and send final exit code after stdout/stderr drain.
+        tokio::spawn(async move {
+            let _ = out_handle.await;
+            let _ = err_handle.await;
+            let code = child.wait().await.ok().and_then(|s| s.code()).unwrap_or(1);
+            let _ = tx
+                .send(Ok(ExecStreamOutput {
+                    payload: Some(exec_stream_output::Payload::ExitCode(code)),
+                }))
+                .await;
+        });
+
+        Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
     }
 
     async fn stream_logs(
         &self,
-        _request: Request<StreamLogsRequest>,
+        request: Request<StreamLogsRequest>,
     ) -> Result<Response<Self::StreamLogsStream>, Status> {
-        Err(Status::unimplemented("stream_logs not yet implemented"))
+        use std::io::{Read, Seek, SeekFrom};
+        use tokio::sync::mpsc;
+        use tokio_stream::wrappers::ReceiverStream;
+
+        let req = request.into_inner();
+        let mgr = Arc::clone(&self.manager);
+        let node_key = req.node_id.clone();
+        let node = tokio::task::spawn_blocking(move || mgr.inspect_node(&node_key))
+            .await
+            .map_err(|e| Status::internal(e.to_string()))?
+            .map_err(map_domain_error)?;
+
+        let log_dir = self
+            .manager
+            .log_dir_for(&node.node_id)
+            .ok_or_else(|| Status::failed_precondition("log storage not configured"))?;
+
+        let (tx, rx) = mpsc::channel::<Result<LogChunk, Status>>(64);
+        let mgr_poll = Arc::clone(&self.manager);
+        let node_id = node.node_id.clone();
+        let follow = req.follow;
+
+        tokio::spawn(async move {
+            let mut out_off: u64 = 0;
+            let mut err_off: u64 = 0;
+
+            let read_new = |path: PathBuf, offset: &mut u64| -> Vec<u8> {
+                let Ok(mut f) = std::fs::File::open(path) else {
+                    return Vec::new();
+                };
+                if f.seek(SeekFrom::Start(*offset)).is_err() {
+                    return Vec::new();
+                }
+                let mut buf = Vec::new();
+                if let Ok(n) = f.read_to_end(&mut buf) {
+                    *offset += n as u64;
+                }
+                buf
+            };
+
+            loop {
+                let out_bytes = read_new(log_dir.join("stdout.log"), &mut out_off);
+                if !out_bytes.is_empty()
+                    && tx
+                        .send(Ok(LogChunk {
+                            data: out_bytes,
+                            is_stderr: false,
+                        }))
+                        .await
+                        .is_err()
+                {
+                    break;
+                }
+
+                let err_bytes = read_new(log_dir.join("stderr.log"), &mut err_off);
+                if !err_bytes.is_empty()
+                    && tx
+                        .send(Ok(LogChunk {
+                            data: err_bytes,
+                            is_stderr: true,
+                        }))
+                        .await
+                        .is_err()
+                {
+                    break;
+                }
+
+                if !follow {
+                    break;
+                }
+
+                let m = Arc::clone(&mgr_poll);
+                let id = node_id.clone();
+                let still_running = tokio::task::spawn_blocking(move || {
+                    m.inspect_node(&id)
+                        .map(|n| n.status == DomainNodeStatus::Running)
+                        .unwrap_or(false)
+                })
+                .await
+                .unwrap_or(false);
+
+                if !still_running {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        });
+
+        Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
     }
 }
 
