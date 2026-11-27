@@ -177,6 +177,23 @@ pub enum LinkCommands {
         /// Link ID
         link_id: String,
     },
+    /// Apply or clear tc netem impairment (delay, jitter, loss, rate) on a link
+    Impair {
+        /// Link ID
+        link_id: String,
+        /// One-way latency in milliseconds
+        #[arg(long = "delay-ms", default_value_t = 0.0)]
+        delay_ms: f64,
+        /// Latency jitter in milliseconds (requires --delay-ms > 0)
+        #[arg(long = "jitter-ms", default_value_t = 0.0)]
+        jitter_ms: f64,
+        /// Packet loss percentage (0..=100)
+        #[arg(long = "loss", default_value_t = 0.0)]
+        loss_percent: f64,
+        /// Bandwidth rate limit in kbit/s
+        #[arg(long = "rate-kbit", default_value_t = 0)]
+        rate_kbit: u64,
+    },
 }
 
 #[derive(Debug, Args)]

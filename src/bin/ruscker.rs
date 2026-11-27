@@ -21,10 +21,10 @@ use ruscker::proto::v1::node_service_client::NodeServiceClient;
 use ruscker::proto::v1::{
     exec_stream_input, exec_stream_output, AttachBridgeRequest, BuildImageRequest,
     CreateLinkRequest, CreateNetworkRequest, CreateNodeRequest, DeleteLinkRequest, ExecRequest,
-    ExecStart, ExecStreamInput, ImportImageRequest, LinkKind, ListImagesRequest, ListLinksRequest,
-    ListNetworksRequest, ListNodesRequest, NodeStatus, PullImageRequest, RemoveImageRequest,
-    RemoveNetworkRequest, RemoveNodeRequest, ResourceLimits, StartNodeRequest, StopNodeRequest,
-    StreamLogsRequest,
+    ExecStart, ExecStreamInput, ImportImageRequest, LinkImpairment, LinkKind, ListImagesRequest,
+    ListLinksRequest, ListNetworksRequest, ListNodesRequest, NodeStatus, PullImageRequest,
+    RemoveImageRequest, RemoveNetworkRequest, RemoveNodeRequest, ResourceLimits, StartNodeRequest,
+    StopNodeRequest, StreamLogsRequest, UpdateLinkRequest,
 };
 
 #[tokio::main]
@@ -511,6 +511,30 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                         .await?
                         .into_inner();
                     println!("{}", res.link_id);
+                    Ok(0)
+                }
+                LinkCommands::Impair {
+                    link_id,
+                    delay_ms,
+                    jitter_ms,
+                    loss_percent,
+                    rate_kbit,
+                } => {
+                    let res = client
+                        .update_link(UpdateLinkRequest {
+                            link_id,
+                            impairment: Some(LinkImpairment {
+                                delay_ms,
+                                jitter_ms,
+                                loss_percent,
+                                rate_kbit,
+                            }),
+                        })
+                        .await?
+                        .into_inner();
+                    if let Some(l) = res.link {
+                        println!("updated {}", l.link_id);
+                    }
                     Ok(0)
                 }
             }

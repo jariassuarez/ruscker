@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use crate::domain::error::{DomainError, DomainResult};
 use crate::domain::ipam::{parse_port_mapping, render_etc_hosts, Ipv4Cidr, PortMapping};
+use crate::domain::netem::NetemSpec;
 use crate::domain::ports::{
     BridgeAttachSpec, IdGenerator, LinkKind, LinkRecord, LinkStore, NetOps, NetworkStore,
     NodeStatus, NodeStore, P2pVethSpec,
@@ -256,6 +257,25 @@ where
 
         self.links.remove(link_id)?;
         Ok(link_id.to_string())
+    }
+
+    pub fn update_link(&self, link_id: &str, spec: &NetemSpec) -> DomainResult<LinkRecord> {
+        spec.validate()?;
+        let link = self.links.get(link_id)?;
+
+        let node_a = self.nodes.get(&link.node_a)?;
+        let pid_a = require_running_pid(&node_a)?;
+        self.net.apply_netem(pid_a, &link.if_a, spec)?;
+
+        if link.kind == LinkKind::P2pVeth {
+            if let (Some(ref nb_id), Some(ref if_b)) = (&link.node_b, &link.if_b) {
+                let node_b = self.nodes.get(nb_id)?;
+                let pid_b = require_running_pid(&node_b)?;
+                self.net.apply_netem(pid_b, if_b, spec)?;
+            }
+        }
+
+        Ok(link)
     }
 
     pub fn list_links(&self, node_filter: Option<&str>) -> DomainResult<Vec<LinkRecord>> {

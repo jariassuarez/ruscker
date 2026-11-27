@@ -8,8 +8,37 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::error::{DomainError, DomainResult};
 use crate::domain::ipam::PortMapping;
+use crate::domain::netem::{build_tc_netem_args, NetemSpec};
 use crate::domain::ports::{BridgeAttachSpec, NetOps, P2pVethSpec};
 use crate::sys::nftables;
+
+/// Wire payload passed from `rusckerd` to `ruscker-init net-netem` over stdin.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetemRunSpec {
+    pub target_pid: i32,
+    pub ifname: String,
+    pub spec: NetemSpec,
+}
+
+/// Apply `tc netem` inside the *current* network namespace (called by `ruscker-init`).
+pub fn apply_current_netns_netem(run_spec: &NetemRunSpec) -> DomainResult<()> {
+    let args = build_tc_netem_args(&run_spec.ifname, &run_spec.spec);
+    let out = Command::new("tc")
+        .args(&args)
+        .output()
+        .map_err(|e| DomainError::System(format!("spawn tc: {e}")))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        // Deleting a non-existent root qdisc when clearing impairment is idempotent.
+        if run_spec.spec.is_clear()
+            && (stderr.contains("No such file") || stderr.contains("Cannot delete qdisc"))
+        {
+            return Ok(());
+        }
+        return Err(DomainError::System(format!("tc failed: {stderr}")));
+    }
+    Ok(())
+}
 
 /// Wire payload passed from `rusckerd` to `ruscker-init net-config` over stdin.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -443,5 +472,16 @@ impl NetOps for LinuxNetOps {
         let tag = format!("link:{link_id}");
         let _ = nftables::delete_rules_by_comment("prerouting", &tag);
         nftables::delete_rules_by_comment("output", &tag)
+    }
+
+    fn apply_netem(&self, pid: i32, if_name: &str, spec: &NetemSpec) -> DomainResult<()> {
+        self.run_init_net(
+            "net-netem",
+            &NetemRunSpec {
+                target_pid: pid,
+                ifname: if_name.to_string(),
+                spec: spec.clone(),
+            },
+        )
     }
 }
