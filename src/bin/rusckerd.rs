@@ -20,6 +20,7 @@ use ruscker::proto::v1::image_service_server::ImageServiceServer;
 use ruscker::proto::v1::link_service_server::LinkServiceServer;
 use ruscker::proto::v1::network_service_server::NetworkServiceServer;
 use ruscker::proto::v1::node_service_server::NodeServiceServer;
+use ruscker::sys::cgroup::{LinuxCgroupOps, DEFAULT_CGROUP_ROOT};
 use ruscker::sys::id::RandomIdGenerator;
 use ruscker::sys::image_store::FsImageStore;
 use ruscker::sys::net_store::{JsonLinkStore, JsonNetworkStore};
@@ -65,11 +66,16 @@ async fn run_daemon(args: DaemonArgs) -> Result<(), Box<dyn std::error::Error>> 
     let net_store = Arc::new(JsonNetworkStore::new(&args.root)?);
     let link_store = Arc::new(JsonLinkStore::new(&args.root)?);
     let net_ops = Arc::new(LinuxNetOps::discover()?);
+    let cgroup_ops = Arc::new(LinuxCgroupOps::new(std::path::Path::new(
+        DEFAULT_CGROUP_ROOT,
+    )));
     let id_gen = Arc::new(RandomIdGenerator::new());
 
     let node_manager = Arc::new(
         NodeManager::new(runtime, node_store.clone(), id_gen.clone())
-            .with_image_overlay(image_store.clone(), overlay_ops),
+            .with_image_overlay(image_store.clone(), overlay_ops)
+            .with_cgroups(cgroup_ops)
+            .with_logs_root(args.root.clone()),
     );
     let image_manager = Arc::new(ImageManager::new(image_store, node_store.clone()));
     let network_manager = Arc::new(NetworkManager::new(net_store.clone(), net_ops.clone()));

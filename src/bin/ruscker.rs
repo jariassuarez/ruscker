@@ -10,15 +10,17 @@ use tower::service_fn;
 use ruscker::cli::{
     parse_bind_mount, parse_link_endpoint, Cli, Commands, ImageCommands, LinkCommands, NetCommands,
 };
+use ruscker::domain::cgroup::{parse_cpus_limit, parse_memory_limit, DEFAULT_CPU_PERIOD_US};
 use ruscker::proto::v1::image_service_client::ImageServiceClient;
 use ruscker::proto::v1::link_service_client::LinkServiceClient;
 use ruscker::proto::v1::network_service_client::NetworkServiceClient;
 use ruscker::proto::v1::node_service_client::NodeServiceClient;
 use ruscker::proto::v1::{
-    AttachBridgeRequest, CreateLinkRequest, CreateNetworkRequest, CreateNodeRequest,
-    DeleteLinkRequest, ExecRequest, ImportImageRequest, LinkKind, ListImagesRequest,
-    ListLinksRequest, ListNetworksRequest, ListNodesRequest, NodeStatus, RemoveImageRequest,
-    RemoveNetworkRequest, RemoveNodeRequest, StartNodeRequest, StopNodeRequest,
+    exec_stream_input, exec_stream_output, AttachBridgeRequest, CreateLinkRequest,
+    CreateNetworkRequest, CreateNodeRequest, DeleteLinkRequest, ExecRequest, ExecStart,
+    ExecStreamInput, ImportImageRequest, LinkKind, ListImagesRequest, ListLinksRequest,
+    ListNetworksRequest, ListNodesRequest, NodeStatus, RemoveImageRequest, RemoveNetworkRequest,
+    RemoveNodeRequest, ResourceLimits, StartNodeRequest, StopNodeRequest, StreamLogsRequest,
 };
 
 #[tokio::main]
@@ -73,6 +75,24 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                 format!("node-{ts}")
             });
 
+            let memory_bytes = match args.memory.as_deref() {
+                Some(m) => parse_memory_limit(m)?,
+                None => 0,
+            };
+            let (cpu_quota_us, cpu_period_us) = match args.cpus.as_deref() {
+                Some(c) => parse_cpus_limit(c)?,
+                None => (0, DEFAULT_CPU_PERIOD_US),
+            };
+            let pids_limit = args.pids_limit.unwrap_or(0);
+            let limits = (memory_bytes > 0 || cpu_quota_us > 0 || pids_limit > 0).then_some(
+                ResourceLimits {
+                    memory_bytes,
+                    cpu_quota_us,
+                    cpu_period_us,
+                    pids_limit,
+                },
+            );
+
             let created = client
                 .create_node(CreateNodeRequest {
                     name,
@@ -86,7 +106,7 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                     env: args.env,
                     workdir: args.workdir.unwrap_or_default(),
                     mounts,
-                    limits: None,
+                    limits,
                 })
                 .await?
                 .into_inner();
@@ -131,6 +151,66 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
         }
         Commands::Exec(args) => {
             let mut client = NodeServiceClient::new(channel);
+            if args.interactive {
+                use futures_util::StreamExt;
+                use tokio::io::AsyncReadExt;
+                use tokio::sync::mpsc;
+                use tokio_stream::wrappers::ReceiverStream;
+
+                let (tx, rx) = mpsc::channel::<ExecStreamInput>(32);
+                tx.send(ExecStreamInput {
+                    payload: Some(exec_stream_input::Payload::Start(ExecStart {
+                        node_id: args.node,
+                        command: args.command,
+                        env: args.env,
+                        workdir: args.workdir.unwrap_or_default(),
+                    })),
+                })
+                .await?;
+
+                tokio::spawn(async move {
+                    let mut stdin = tokio::io::stdin();
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = stdin.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        if tx
+                            .send(ExecStreamInput {
+                                payload: Some(exec_stream_input::Payload::Stdin(buf[..n].to_vec())),
+                            })
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+
+                let mut stream = client
+                    .exec_stream(ReceiverStream::new(rx))
+                    .await?
+                    .into_inner();
+                let mut exit_code = 0;
+                while let Some(msg) = stream.next().await {
+                    match msg?.payload {
+                        Some(exec_stream_output::Payload::Stdout(data)) => {
+                            io::stdout().write_all(&data)?;
+                            io::stdout().flush()?;
+                        }
+                        Some(exec_stream_output::Payload::Stderr(data)) => {
+                            io::stderr().write_all(&data)?;
+                            io::stderr().flush()?;
+                        }
+                        Some(exec_stream_output::Payload::ExitCode(code)) => {
+                            exit_code = code;
+                        }
+                        None => {}
+                    }
+                }
+                return Ok(exit_code);
+            }
+
             let res = client
                 .exec(ExecRequest {
                     node_id: args.node,
@@ -144,6 +224,28 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
             io::stdout().write_all(&res.stdout)?;
             io::stderr().write_all(&res.stderr)?;
             Ok(res.exit_code)
+        }
+        Commands::Logs(args) => {
+            use futures_util::StreamExt;
+            let mut client = NodeServiceClient::new(channel);
+            let mut stream = client
+                .stream_logs(StreamLogsRequest {
+                    node_id: args.node,
+                    follow: args.follow,
+                })
+                .await?
+                .into_inner();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk?;
+                if chunk.is_stderr {
+                    io::stderr().write_all(&chunk.data)?;
+                    io::stderr().flush()?;
+                } else {
+                    io::stdout().write_all(&chunk.data)?;
+                    io::stdout().flush()?;
+                }
+            }
+            Ok(0)
         }
         Commands::Stop(args) => {
             let mut client = NodeServiceClient::new(channel);
