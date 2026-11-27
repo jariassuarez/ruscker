@@ -39,6 +39,82 @@ pub enum Commands {
     Rm(RmArgs),
     /// Manage local container images
     Image(ImageArgs),
+    /// Manage bridge networks
+    Net(NetArgs),
+    /// Manage point-to-point veth and bridge links
+    Link(LinkArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct NetArgs {
+    #[command(subcommand)]
+    pub command: NetCommands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum NetCommands {
+    /// Create a Linux bridge network
+    Create {
+        /// Network name
+        name: String,
+        /// Optional IPv4 CIDR subnet (e.g. 172.25.0.0/24)
+        #[arg(long)]
+        subnet: Option<String>,
+    },
+    /// List bridge networks
+    Ls,
+    /// Remove a bridge network
+    Rm {
+        /// Network name
+        name: String,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct LinkArgs {
+    #[command(subcommand)]
+    pub command: LinkCommands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LinkCommands {
+    /// Create a direct point-to-point veth link between two running nodes
+    Create {
+        /// Endpoint A (<node>:<ifname>, e.g. node-a:eth1)
+        endpoint_a: String,
+        /// Endpoint B (<node>:<ifname>, e.g. node-b:eth1)
+        endpoint_b: String,
+        /// Optional IPv4/CIDR for endpoint A (e.g. 10.0.0.1/30)
+        #[arg(long)]
+        ip_a: Option<String>,
+        /// Optional IPv4/CIDR for endpoint B (e.g. 10.0.0.2/30)
+        #[arg(long)]
+        ip_b: Option<String>,
+        /// Optional MTU (e.g. 1500)
+        #[arg(long)]
+        mtu: Option<u32>,
+    },
+    /// Attach a running node to a bridge network with IPAM allocation
+    Attach {
+        /// Node ID or name
+        node: String,
+        /// Bridge network name
+        network: String,
+        /// Optional interface name inside node (defaults to eth0)
+        #[arg(long)]
+        if_name: Option<String>,
+    },
+    /// List active links
+    Ls {
+        /// Optional node ID or name filter
+        #[arg(long)]
+        node: Option<String>,
+    },
+    /// Delete a link
+    Rm {
+        /// Link ID
+        link_id: String,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -175,11 +251,26 @@ pub fn parse_bind_mount(spec: &str) -> Result<BindMount, String> {
     }
 }
 
+/// Parse a `<node>:<ifname>` link endpoint argument.
+pub fn parse_link_endpoint(spec: &str) -> Result<(String, String), String> {
+    let Some((node, ifname)) = spec.split_once(':') else {
+        return Err(format!(
+            "invalid link endpoint '{spec}': expected <node>:<ifname>"
+        ));
+    };
+    if node.is_empty() || ifname.is_empty() || ifname.contains(':') {
+        return Err(format!(
+            "invalid link endpoint '{spec}': expected <node>:<ifname>"
+        ));
+    }
+    Ok((node.to_string(), ifname.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use clap::Parser;
 
-    use super::{parse_bind_mount, Cli, Commands, DEFAULT_ENDPOINT};
+    use super::{parse_bind_mount, parse_link_endpoint, Cli, Commands, DEFAULT_ENDPOINT};
 
     #[test]
     fn parses_run_subcommand_with_flags() {
@@ -224,5 +315,16 @@ mod tests {
 
         assert!(parse_bind_mount("/only_one").is_err());
         assert!(parse_bind_mount("/a:/b:invalid").is_err());
+    }
+
+    #[test]
+    fn parses_link_endpoint_and_rejects_invalid() {
+        assert_eq!(
+            parse_link_endpoint("node-a:eth1").unwrap(),
+            ("node-a".into(), "eth1".into())
+        );
+        assert!(parse_link_endpoint("missing_colon").is_err());
+        assert!(parse_link_endpoint(":eth1").is_err());
+        assert!(parse_link_endpoint("a:b:c").is_err());
     }
 }

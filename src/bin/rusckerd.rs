@@ -9,13 +9,21 @@ use tokio_stream::wrappers::UnixListenerStream;
 use tonic::transport::Server;
 
 use ruscker::domain::image::ImageManager;
+use ruscker::domain::link::LinkManager;
+use ruscker::domain::network::NetworkManager;
 use ruscker::domain::node::NodeManager;
 use ruscker::grpc::image::ImageGrpcService;
+use ruscker::grpc::link::LinkGrpcService;
+use ruscker::grpc::network::NetworkGrpcService;
 use ruscker::grpc::node::NodeGrpcService;
 use ruscker::proto::v1::image_service_server::ImageServiceServer;
+use ruscker::proto::v1::link_service_server::LinkServiceServer;
+use ruscker::proto::v1::network_service_server::NetworkServiceServer;
 use ruscker::proto::v1::node_service_server::NodeServiceServer;
 use ruscker::sys::id::RandomIdGenerator;
 use ruscker::sys::image_store::FsImageStore;
+use ruscker::sys::net_store::{JsonLinkStore, JsonNetworkStore};
+use ruscker::sys::network::LinuxNetOps;
 use ruscker::sys::overlay::LinuxOverlayOps;
 use ruscker::sys::runtime::LinuxRuntime;
 use ruscker::sys::store::JsonNodeStore;
@@ -54,22 +62,33 @@ async fn run_daemon(args: DaemonArgs) -> Result<(), Box<dyn std::error::Error>> 
     let node_store = Arc::new(JsonNodeStore::new(&args.root)?);
     let image_store = Arc::new(FsImageStore::new(&args.root)?);
     let overlay_ops = Arc::new(LinuxOverlayOps::new(&args.root));
+    let net_store = Arc::new(JsonNetworkStore::new(&args.root)?);
+    let link_store = Arc::new(JsonLinkStore::new(&args.root)?);
+    let net_ops = Arc::new(LinuxNetOps::discover()?);
     let id_gen = Arc::new(RandomIdGenerator::new());
 
     let node_manager = Arc::new(
-        NodeManager::new(runtime, node_store.clone(), id_gen)
+        NodeManager::new(runtime, node_store.clone(), id_gen.clone())
             .with_image_overlay(image_store.clone(), overlay_ops),
     );
-    let image_manager = Arc::new(ImageManager::new(image_store, node_store));
+    let image_manager = Arc::new(ImageManager::new(image_store, node_store.clone()));
+    let network_manager = Arc::new(NetworkManager::new(net_store.clone(), net_ops.clone()));
+    let link_manager = Arc::new(LinkManager::new(
+        link_store, node_store, net_store, net_ops, id_gen,
+    ));
 
     let node_service = NodeServiceServer::new(NodeGrpcService::new(node_manager));
     let image_service = ImageServiceServer::new(ImageGrpcService::new(image_manager));
+    let network_service = NetworkServiceServer::new(NetworkGrpcService::new(network_manager));
+    let link_service = LinkServiceServer::new(LinkGrpcService::new(link_manager));
 
     if let Some(addr) = args.listen {
         eprintln!("rusckerd listening on tcp://{addr}");
         Server::builder()
             .add_service(node_service)
             .add_service(image_service)
+            .add_service(network_service)
+            .add_service(link_service)
             .serve(addr)
             .await?;
         return Ok(());
@@ -89,6 +108,8 @@ async fn run_daemon(args: DaemonArgs) -> Result<(), Box<dyn std::error::Error>> 
     Server::builder()
         .add_service(node_service)
         .add_service(image_service)
+        .add_service(network_service)
+        .add_service(link_service)
         .serve_with_incoming(incoming)
         .await?;
 
