@@ -16,9 +16,9 @@ use ruscker::proto::v1::link_service_client::LinkServiceClient;
 use ruscker::proto::v1::network_service_client::NetworkServiceClient;
 use ruscker::proto::v1::node_service_client::NodeServiceClient;
 use ruscker::proto::v1::{
-    exec_stream_input, exec_stream_output, AttachBridgeRequest, CreateLinkRequest,
-    CreateNetworkRequest, CreateNodeRequest, DeleteLinkRequest, ExecRequest, ExecStart,
-    ExecStreamInput, ImportImageRequest, LinkKind, ListImagesRequest, ListLinksRequest,
+    exec_stream_input, exec_stream_output, AttachBridgeRequest, BuildImageRequest,
+    CreateLinkRequest, CreateNetworkRequest, CreateNodeRequest, DeleteLinkRequest, ExecRequest,
+    ExecStart, ExecStreamInput, ImportImageRequest, LinkKind, ListImagesRequest, ListLinksRequest,
     ListNetworksRequest, ListNodesRequest, NodeStatus, RemoveImageRequest, RemoveNetworkRequest,
     RemoveNodeRequest, ResourceLimits, StartNodeRequest, StopNodeRequest, StreamLogsRequest,
 };
@@ -315,6 +315,45 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                     Ok(0)
                 }
             }
+        }
+        Commands::Build(args) => {
+            use futures_util::StreamExt;
+            let mut client = ImageServiceClient::new(channel);
+            let ctx = fs_canonical_or_raw(&args.context_dir);
+            let file = args
+                .file
+                .map(|p| fs_canonical_or_raw(&p).to_string_lossy().into_owned())
+                .unwrap_or_default();
+
+            let mut stream = client
+                .build_image(BuildImageRequest {
+                    context_dir: ctx.to_string_lossy().into_owned(),
+                    rusckerfile_path: file,
+                    reference: args.tag,
+                })
+                .await?
+                .into_inner();
+
+            while let Some(progress) = stream.next().await {
+                let p = progress?;
+                if !p.step.is_empty() {
+                    println!("{}", p.step);
+                }
+                if !p.log.is_empty() {
+                    print!("{}", p.log);
+                }
+                if p.done {
+                    if let Some(img) = p.image {
+                        println!(
+                            "Built {}:{} ({} layer(s))",
+                            img.name,
+                            img.tag,
+                            img.layers.len()
+                        );
+                    }
+                }
+            }
+            Ok(0)
         }
         Commands::Net(net) => {
             let mut client = NetworkServiceClient::new(channel);

@@ -240,3 +240,21 @@ pub trait CgroupOps: Send + Sync {
     fn apply_limits(&self, node_id: &str, pid: i32, limits: &ResourceLimits) -> DomainResult<()>;
     fn remove_cgroup(&self, node_id: &str) -> DomainResult<()>;
 }
+
+/// Port for executing `Rusckerfile` build steps (`COPY`, `RUN`) and committing immutable layers.
+pub trait BuildOps: Send + Sync {
+    fn copy_layer(
+        &self,
+        context_dir: &Path,
+        src: &str,
+        dst: &str,
+        workdir: &str,
+    ) -> DomainResult<String>;
+    fn run_build_step(
+        &self,
+        lower_dirs: &[PathBuf],
+        command: &str,
+        env: &[String],
+        workdir: &str,
+    ) -> DomainResult<(String, Vec<u8>)>;
+}

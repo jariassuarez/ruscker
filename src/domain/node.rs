@@ -102,19 +102,10 @@ where
             ));
         }
 
-        validate_command(&spec.command)?;
         validate_env_list(&spec.env)?;
         if !spec.limits.is_empty() {
             spec.limits.validate()?;
         }
-
-        let workdir = match spec.workdir {
-            Some(ref w) if !w.as_os_str().is_empty() => {
-                validate_container_path(w, "workdir")?;
-                w.clone()
-            }
-            _ => PathBuf::from("/"),
-        };
 
         for mount in &spec.mounts {
             if mount.source.as_os_str().is_empty() {
@@ -126,21 +117,73 @@ where
         }
 
         let node_id = self.id_gen.next_id();
-        let (rootfs, image_canonical, overlay_mounted) = if let Some(img_ref) = image_ref {
-            let (img_store, overlay_ops) = self.image_overlay.as_ref().ok_or_else(|| {
-                DomainError::System("image/overlay support is not configured".into())
-            })?;
-            let manifest = img_store.get_manifest(&img_ref.name, &img_ref.tag)?;
-            let lower_dirs: Vec<PathBuf> = manifest
-                .layers
-                .iter()
-                .map(|digest| img_store.layer_path(digest))
-                .collect();
-            let merged = overlay_ops.mount_overlay(&node_id, &lower_dirs)?;
-            (merged, Some(img_ref.canonical()), true)
+        let (rootfs, image_canonical, overlay_mounted, inherited_cfg) =
+            if let Some(img_ref) = image_ref {
+                let (img_store, overlay_ops) = self.image_overlay.as_ref().ok_or_else(|| {
+                    DomainError::System("image/overlay support is not configured".into())
+                })?;
+                let manifest = img_store.get_manifest(&img_ref.name, &img_ref.tag)?;
+                let lower_dirs: Vec<PathBuf> = manifest
+                    .layers
+                    .iter()
+                    .map(|digest| img_store.layer_path(digest))
+                    .collect();
+                let merged = overlay_ops.mount_overlay(&node_id, &lower_dirs)?;
+                (
+                    merged,
+                    Some(img_ref.canonical()),
+                    true,
+                    Some(manifest.config),
+                )
+            } else {
+                (spec.rootfs, None, false, None)
+            };
+
+        let command = if !spec.command.is_empty() {
+            spec.command
+        } else if let Some(ref cfg) = inherited_cfg {
+            cfg.cmd.clone()
         } else {
-            (spec.rootfs, None, false)
+            Vec::new()
         };
+        if let Err(err) = validate_command(&command) {
+            if overlay_mounted {
+                if let Some((_, overlay_ops)) = &self.image_overlay {
+                    let _ = overlay_ops.unmount_overlay(&node_id);
+                }
+            }
+            return Err(err);
+        }
+
+        let workdir = match spec.workdir {
+            Some(ref w) if !w.as_os_str().is_empty() => {
+                if let Err(err) = validate_container_path(w, "workdir") {
+                    if overlay_mounted {
+                        if let Some((_, overlay_ops)) = &self.image_overlay {
+                            let _ = overlay_ops.unmount_overlay(&node_id);
+                        }
+                    }
+                    return Err(err);
+                }
+                w.clone()
+            }
+            _ => inherited_cfg
+                .as_ref()
+                .map(|c| PathBuf::from(&c.workdir))
+                .unwrap_or_else(|| PathBuf::from("/")),
+        };
+
+        let mut env = inherited_cfg
+            .as_ref()
+            .map(|c| c.env.clone())
+            .unwrap_or_default();
+        for entry in spec.env {
+            if let Some((k, _)) = entry.split_once('=') {
+                let prefix = format!("{k}=");
+                env.retain(|e| !e.starts_with(&prefix));
+            }
+            env.push(entry);
+        }
 
         let record = NodeRecord {
             node_id: node_id.clone(),
@@ -150,8 +193,8 @@ where
             image: image_canonical,
             overlay_mounted,
             limits: spec.limits,
-            command: spec.command,
-            env: spec.env,
+            command,
+            env,
             workdir,
             mounts: spec.mounts,
             status: NodeStatus::Created,

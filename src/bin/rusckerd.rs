@@ -20,6 +20,7 @@ use ruscker::proto::v1::image_service_server::ImageServiceServer;
 use ruscker::proto::v1::link_service_server::LinkServiceServer;
 use ruscker::proto::v1::network_service_server::NetworkServiceServer;
 use ruscker::proto::v1::node_service_server::NodeServiceServer;
+use ruscker::sys::builder::LinuxBuildOps;
 use ruscker::sys::cgroup::{LinuxCgroupOps, DEFAULT_CGROUP_ROOT};
 use ruscker::sys::id::RandomIdGenerator;
 use ruscker::sys::image_store::FsImageStore;
@@ -77,14 +78,17 @@ async fn run_daemon(args: DaemonArgs) -> Result<(), Box<dyn std::error::Error>> 
             .with_cgroups(cgroup_ops)
             .with_logs_root(args.root.clone()),
     );
-    let image_manager = Arc::new(ImageManager::new(image_store, node_store.clone()));
+    let image_manager = Arc::new(ImageManager::new(image_store.clone(), node_store.clone()));
+    let build_ops = Arc::new(LinuxBuildOps::discover(args.root.clone())?);
     let network_manager = Arc::new(NetworkManager::new(net_store.clone(), net_ops.clone()));
     let link_manager = Arc::new(LinkManager::new(
         link_store, node_store, net_store, net_ops, id_gen,
     ));
 
     let node_service = NodeServiceServer::new(NodeGrpcService::new(node_manager));
-    let image_service = ImageServiceServer::new(ImageGrpcService::new(image_manager));
+    let image_service = ImageServiceServer::new(
+        ImageGrpcService::new(image_manager).with_builder(image_store, build_ops),
+    );
     let network_service = NetworkServiceServer::new(NetworkGrpcService::new(network_manager));
     let link_service = LinkServiceServer::new(LinkGrpcService::new(link_manager));
 
