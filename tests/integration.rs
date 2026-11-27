@@ -156,7 +156,7 @@ fn phase1_grpc_node_isolation_and_exec() {
 
     // 5. Stop & remove node
     let stop_status = Command::new(&cli_bin)
-        .args(["--endpoint", &endpoint, "stop", "int-node"])
+        .args(["--endpoint", &endpoint, "stop", "-t", "1", "int-node"])
         .status()
         .expect("ruscker stop");
     assert!(stop_status.success());
@@ -166,6 +166,128 @@ fn phase1_grpc_node_isolation_and_exec() {
         .status()
         .expect("ruscker rm");
     assert!(rm_status.success());
+
+    let _ = fs::remove_dir_all(&test_dir);
+}
+
+#[test]
+#[ignore = "requires root: sudo -E cargo test --test integration -- --ignored"]
+fn phase2_image_import_and_overlayfs_isolation() {
+    let tarball = find_alpine_tarball();
+    let test_dir = std::env::temp_dir().join(format!("ruscker-p2-{}", std::process::id()));
+    let state_root = test_dir.join("state");
+    let socket = test_dir.join("rusckerd.sock");
+
+    let _ = fs::remove_dir_all(&test_dir);
+    fs::create_dir_all(&state_root).expect("create state dir");
+
+    let daemon_bin = PathBuf::from(env!("CARGO_BIN_EXE_rusckerd"));
+    let cli_bin = PathBuf::from(env!("CARGO_BIN_EXE_ruscker"));
+    let init_bin = PathBuf::from(env!("CARGO_BIN_EXE_ruscker-init"));
+
+    let _daemon = ChildGuard(
+        Command::new(&daemon_bin)
+            .env("RUSCKER_INIT_BIN", &init_bin)
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--root")
+            .arg(&state_root)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("spawn rusckerd"),
+    );
+
+    wait_for_socket(&socket, Duration::from_secs(5));
+    let endpoint = format!("unix://{}", socket.display());
+
+    // 1. Import Alpine tarball as alpine:test
+    let imp = Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "image", "import"])
+        .arg(&tarball)
+        .arg("alpine:test")
+        .output()
+        .expect("image import");
+    assert!(
+        imp.status.success(),
+        "image import failed: {}",
+        String::from_utf8_lossy(&imp.stderr)
+    );
+
+    // 2. Start two nodes sharing the same alpine:test image via overlayfs
+    for name in ["ovl-a", "ovl-b"] {
+        let out = Command::new(&cli_bin)
+            .args([
+                "--endpoint",
+                &endpoint,
+                "run",
+                "--name",
+                name,
+                "--image",
+                "alpine:test",
+                "/bin/sleep",
+                "60",
+            ])
+            .output()
+            .expect("run overlay node");
+        assert!(
+            out.status.success(),
+            "run {name} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // 3. Write distinct files in each node and verify overlayfs copy-on-write isolation
+    let wa = Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "exec",
+            "ovl-a",
+            "/bin/sh",
+            "-c",
+            "echo from-a > /tmp/only-a",
+        ])
+        .status()
+        .expect("write in ovl-a");
+    assert!(wa.success());
+
+    let check_b = Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "exec",
+            "ovl-b",
+            "/bin/sh",
+            "-c",
+            "test ! -e /tmp/only-a",
+        ])
+        .status()
+        .expect("check isolation in ovl-b");
+    assert!(
+        check_b.success(),
+        "ovl-b should not see ovl-a's upperdir file"
+    );
+
+    // 4. Stop and remove both nodes, then remove image
+    for name in ["ovl-a", "ovl-b"] {
+        assert!(Command::new(&cli_bin)
+            .args(["--endpoint", &endpoint, "stop", "-t", "1", name])
+            .status()
+            .expect("stop")
+            .success());
+        assert!(Command::new(&cli_bin)
+            .args(["--endpoint", &endpoint, "rm", name])
+            .status()
+            .expect("rm")
+            .success());
+    }
+
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "image", "rm", "alpine:test"])
+        .status()
+        .expect("image rm")
+        .success());
 
     let _ = fs::remove_dir_all(&test_dir);
 }
