@@ -2,6 +2,8 @@
 //!
 //! Only traits required by the active phase are defined here (YAGNI).
 
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -139,4 +141,91 @@ pub trait OverlayOps: Send + Sync {
     /// Mount `overlayfs` with `lower_dirs` (ordered bottom-to-top) and return the `merged` path.
     fn mount_overlay(&self, node_id: &str, lower_dirs: &[PathBuf]) -> DomainResult<PathBuf>;
     fn unmount_overlay(&self, node_id: &str) -> DomainResult<()>;
+}
+
+/// Persisted bridge network metadata and IPAM leases (`networks/<name>.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkRecord {
+    pub name: String,
+    pub bridge_name: String,
+    pub subnet: String,
+    pub gateway: Ipv4Addr,
+    pub prefix: u8,
+    /// Map of `node_id -> allocated IPv4 address`.
+    pub leases: BTreeMap<String, Ipv4Addr>,
+}
+
+/// Kind of virtual link between namespaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LinkKind {
+    P2pVeth,
+    Bridge,
+}
+
+/// Persisted link record (`links/<link_id>.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkRecord {
+    pub link_id: String,
+    pub kind: LinkKind,
+    pub node_a: String,
+    pub if_a: String,
+    pub ip_a: Option<String>,
+    pub node_b: Option<String>,
+    pub if_b: Option<String>,
+    pub ip_b: Option<String>,
+    pub network_name: Option<String>,
+    pub host_veth: Option<String>,
+    pub mtu: Option<u32>,
+}
+
+/// Parameters for creating a direct container-to-container point-to-point `veth` link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct P2pVethSpec {
+    pub link_id: String,
+    pub pid_a: i32,
+    pub if_a: String,
+    pub ip_a: Option<(Ipv4Addr, u8)>,
+    pub pid_b: i32,
+    pub if_b: String,
+    pub ip_b: Option<(Ipv4Addr, u8)>,
+    pub mtu: Option<u32>,
+}
+
+/// Parameters for attaching a running node to a Linux bridge network.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BridgeAttachSpec {
+    pub bridge_name: String,
+    pub host_veth: String,
+    pub node_pid: i32,
+    pub if_name: String,
+    pub ip: Ipv4Addr,
+    pub prefix: u8,
+    pub gateway: Ipv4Addr,
+}
+
+/// Port for Linux kernel networking (bridges, P2P `veth` pairs, IP/routes).
+pub trait NetOps: Send + Sync {
+    fn create_bridge(&self, bridge_name: &str, gateway: Ipv4Addr, prefix: u8) -> DomainResult<()>;
+    fn delete_bridge(&self, bridge_name: &str) -> DomainResult<()>;
+    fn create_p2p_veth(&self, spec: &P2pVethSpec) -> DomainResult<()>;
+    fn attach_to_bridge(&self, spec: &BridgeAttachSpec) -> DomainResult<()>;
+    fn delete_netns_link(&self, pid: i32, if_name: &str) -> DomainResult<()>;
+    fn delete_host_link(&self, if_name: &str) -> DomainResult<()>;
+}
+
+/// Port for persisting bridge network metadata & IPAM leases.
+pub trait NetworkStore: Send + Sync {
+    fn insert(&self, network: NetworkRecord) -> DomainResult<()>;
+    fn get(&self, name: &str) -> DomainResult<NetworkRecord>;
+    fn update(&self, network: NetworkRecord) -> DomainResult<()>;
+    fn remove(&self, name: &str) -> DomainResult<()>;
+    fn list(&self) -> DomainResult<Vec<NetworkRecord>>;
+}
+
+/// Port for persisting active link records.
+pub trait LinkStore: Send + Sync {
+    fn insert(&self, link: LinkRecord) -> DomainResult<()>;
+    fn get(&self, link_id: &str) -> DomainResult<LinkRecord>;
+    fn remove(&self, link_id: &str) -> DomainResult<()>;
+    fn list(&self) -> DomainResult<Vec<LinkRecord>>;
 }
