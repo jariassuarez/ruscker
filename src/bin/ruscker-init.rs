@@ -1,4 +1,175 @@
+//! Single-threaded helper binary spawned by `rusckerd` to perform Linux
+//! namespace isolation (`unshare`, `setns`, `fork`, `pivot_root`, `execvp`)
+//! safely outside the multi-threaded `tokio` daemon.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
+use std::process::Command;
+
+use nix::sched::{setns, unshare, CloneFlags};
+use nix::sys::wait::{waitpid, WaitStatus};
+use nix::unistd::{chdir, dup2, fork, pipe, sethostname, ForkResult};
+
+use ruscker::domain::ports::SpawnSpec;
+use ruscker::sys::rootfs::setup_rootfs;
+use ruscker::sys::runtime::ExecSpec;
+
+const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
 fn main() {
-    eprintln!("ruscker-init helper is not yet implemented (see Phase 1 in docs/ROADMAP.md)");
-    std::process::exit(1);
+    let mode = std::env::args().nth(1).unwrap_or_default();
+    let res = match mode.as_str() {
+        "spawn" => run_spawn(),
+        "exec" => run_exec(),
+        other => Err(format!("unknown ruscker-init mode '{other}'")),
+    };
+
+    if let Err(err) = res {
+        eprintln!("ruscker-init error: {err}");
+        std::process::exit(1);
+    }
+}
+
+fn run_spawn() -> Result<(), String> {
+    let stdin = io::stdin();
+    let mut lines = stdin.lock().lines();
+
+    let spec_line = lines
+        .next()
+        .ok_or_else(|| "missing spawn spec on stdin".to_string())?
+        .map_err(|e| format!("read spawn spec: {e}"))?;
+    let spec: SpawnSpec =
+        serde_json::from_str(&spec_line).map_err(|e| format!("parse spawn spec: {e}"))?;
+
+    let flags = CloneFlags::CLONE_NEWUTS
+        | CloneFlags::CLONE_NEWPID
+        | CloneFlags::CLONE_NEWNS
+        | CloneFlags::CLONE_NEWIPC
+        | CloneFlags::CLONE_NEWNET;
+    unshare(flags).map_err(|e| format!("unshare: {e}"))?;
+
+    let (read_fd, write_fd) = pipe().map_err(|e| format!("pipe: {e}"))?;
+
+    // SAFETY: `ruscker-init` is strictly single-threaded; no other threads exist before fork().
+    match unsafe { fork().map_err(|e| format!("fork: {e}"))? } {
+        ForkResult::Parent { child } => {
+            drop(read_fd);
+            let mut stdout = io::stdout().lock();
+            writeln!(stdout, "{}", child.as_raw()).map_err(|e| format!("write pid: {e}"))?;
+            stdout.flush().map_err(|e| format!("flush pid: {e}"))?;
+
+            // Wait for daemon "READY" handshake before letting child exec.
+            let ready = lines
+                .next()
+                .ok_or_else(|| "daemon closed stdin before READY".to_string())?
+                .map_err(|e| format!("read READY: {e}"))?;
+            if ready.trim() != "READY" {
+                return Err(format!("expected READY, got '{}'", ready.trim()));
+            }
+
+            let mut writer = File::from(write_fd);
+            writer
+                .write_all(b"1")
+                .map_err(|e| format!("signal child GO: {e}"))?;
+            Ok(())
+        }
+        ForkResult::Child => {
+            drop(write_fd);
+            let mut reader = File::from(read_fd);
+            let mut buf = [0u8; 1];
+            if let Err(err) = reader.read_exact(&mut buf) {
+                eprintln!("child sync read failed: {err}");
+                std::process::exit(1);
+            }
+            drop(reader);
+
+            if let Err(err) = init_child_and_exec(&spec) {
+                eprintln!("child init failed: {err}");
+                std::process::exit(1);
+            }
+            unreachable!("exec should replace child process")
+        }
+    }
+}
+
+fn init_child_and_exec(spec: &SpawnSpec) -> Result<(), String> {
+    sethostname(&spec.hostname).map_err(|e| format!("sethostname: {e}"))?;
+    setup_rootfs(&spec.rootfs, &spec.mounts).map_err(|e| e.to_string())?;
+    chdir(&spec.workdir).map_err(|e| format!("chdir workdir: {e}"))?;
+
+    // Detach stdio from daemon pipes so background node does not block daemon readers.
+    let devnull = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/null")
+        .map_err(|e| format!("open /dev/null: {e}"))?;
+    let null_fd = devnull.as_raw_fd();
+    let _ = dup2(null_fd, 0);
+    let _ = dup2(null_fd, 1);
+    let _ = dup2(null_fd, 2);
+
+    exec_command(&spec.command, &spec.env)
+}
+
+fn run_exec() -> Result<(), String> {
+    let mut line = String::new();
+    io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| format!("read exec spec: {e}"))?;
+    let spec: ExecSpec =
+        serde_json::from_str(&line).map_err(|e| format!("parse exec spec: {e}"))?;
+
+    let ns_order = [
+        ("ipc", CloneFlags::CLONE_NEWIPC),
+        ("uts", CloneFlags::CLONE_NEWUTS),
+        ("net", CloneFlags::CLONE_NEWNET),
+        ("pid", CloneFlags::CLONE_NEWPID),
+        ("mnt", CloneFlags::CLONE_NEWNS),
+    ];
+
+    for (ns_name, flag) in ns_order {
+        let ns_path = format!("/proc/{}/ns/{ns_name}", spec.target_pid);
+        let file = File::open(&ns_path).map_err(|e| format!("open {ns_path}: {e}"))?;
+        setns(&file, flag).map_err(|e| format!("setns {ns_name}: {e}"))?;
+    }
+
+    // SAFETY: `ruscker-init` is strictly single-threaded; fork enters the target PID namespace.
+    match unsafe { fork().map_err(|e| format!("fork for exec: {e}"))? } {
+        ForkResult::Parent { child } => match waitpid(child, None) {
+            Ok(WaitStatus::Exited(_, code)) => std::process::exit(code),
+            Ok(WaitStatus::Signaled(_, sig, _)) => std::process::exit(128 + sig as i32),
+            Ok(_) => std::process::exit(1),
+            Err(e) => Err(format!("waitpid: {e}")),
+        },
+        ForkResult::Child => {
+            if !spec.workdir.is_empty() {
+                chdir(spec.workdir.as_str()).map_err(|e| format!("chdir exec workdir: {e}"))?;
+            }
+            if let Err(err) = exec_command(&spec.command, &spec.env) {
+                eprintln!("exec failed: {err}");
+                std::process::exit(127);
+            }
+            unreachable!("exec should replace child process")
+        }
+    }
+}
+
+fn exec_command(command: &[String], env: &[String]) -> Result<(), String> {
+    let program = command.first().ok_or_else(|| "empty command".to_string())?;
+    let mut cmd = Command::new(program);
+    cmd.args(&command[1..])
+        .env_clear()
+        .env("PATH", DEFAULT_PATH)
+        .env("TERM", "xterm-256color");
+
+    for entry in env {
+        if let Some((k, v)) = entry.split_once('=') {
+            cmd.env(k, v);
+        }
+    }
+
+    let err = cmd.exec();
+    Err(format!("execvp {program}: {err}"))
 }

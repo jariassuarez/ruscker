@@ -1,3 +1,195 @@
 //! Thin gRPC CLI client layer (`ruscker`).
 //!
 //! Zero syscalls, zero filesystem or netlink logic, zero business rules.
+
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand};
+
+use crate::proto::v1::BindMount;
+
+pub const DEFAULT_ENDPOINT: &str = "unix:///run/ruscker/rusckerd.sock";
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "ruscker",
+    version,
+    about = "Thin gRPC CLI client for the rusckerd container runtime"
+)]
+pub struct Cli {
+    /// Daemon gRPC endpoint (e.g. unix:///run/ruscker/rusckerd.sock or http://127.0.0.1:50051)
+    #[arg(long, global = true, default_value = DEFAULT_ENDPOINT)]
+    pub endpoint: String,
+
+    #[command(subcommand)]
+    pub command: Commands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Commands {
+    /// Create and start a new isolated node
+    Run(RunArgs),
+    /// List nodes
+    Ps(PsArgs),
+    /// Execute a command inside a running node
+    Exec(ExecArgs),
+    /// Stop a running node
+    Stop(StopArgs),
+    /// Remove a node
+    Rm(RmArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct RunArgs {
+    /// Node name (defaults to a generated name if omitted)
+    #[arg(long)]
+    pub name: Option<String>,
+
+    /// Hostname inside the node (defaults to node name)
+    #[arg(long)]
+    pub hostname: Option<String>,
+
+    /// Path to the root filesystem directory
+    #[arg(long)]
+    pub rootfs: PathBuf,
+
+    /// Environment variables (KEY=VALUE)
+    #[arg(short = 'e', long = "env")]
+    pub env: Vec<String>,
+
+    /// Working directory inside the node
+    #[arg(short = 'w', long = "workdir")]
+    pub workdir: Option<String>,
+
+    /// Bind mounts (SRC:DST[:ro])
+    #[arg(short = 'v', long = "volume")]
+    pub mounts: Vec<String>,
+
+    /// Command and arguments to run inside the node
+    #[arg(required = true, trailing_var_arg = true)]
+    pub command: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct PsArgs {
+    /// Include stopped and created nodes
+    #[arg(short = 'a', long = "all", default_value_t = false)]
+    pub all: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ExecArgs {
+    /// Environment variables (KEY=VALUE)
+    #[arg(short = 'e', long = "env")]
+    pub env: Vec<String>,
+
+    /// Working directory inside the node
+    #[arg(short = 'w', long = "workdir")]
+    pub workdir: Option<String>,
+
+    /// Node ID or name
+    pub node: String,
+
+    /// Command and arguments to execute
+    #[arg(required = true, trailing_var_arg = true)]
+    pub command: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct StopArgs {
+    /// Grace period in seconds before SIGKILL
+    #[arg(short = 't', long = "time", default_value_t = 10)]
+    pub time: u32,
+
+    /// Node ID or name
+    pub node: String,
+}
+
+#[derive(Debug, Args)]
+pub struct RmArgs {
+    /// Force removal of a running node
+    #[arg(short = 'f', long = "force", default_value_t = false)]
+    pub force: bool,
+
+    /// Node ID or name
+    pub node: String,
+}
+
+/// Parse a `-v SRC:DST[:ro|rw]` bind mount flag into a Protobuf `BindMount`.
+pub fn parse_bind_mount(spec: &str) -> Result<BindMount, String> {
+    let parts: Vec<&str> = spec.split(':').collect();
+    match parts.as_slice() {
+        [src, dst] if !src.is_empty() && !dst.is_empty() => Ok(BindMount {
+            source: (*src).to_string(),
+            target: (*dst).to_string(),
+            read_only: false,
+        }),
+        [src, dst, mode] if !src.is_empty() && !dst.is_empty() => {
+            let read_only = match *mode {
+                "ro" => true,
+                "rw" => false,
+                other => return Err(format!("invalid mount mode '{other}': expected ro or rw")),
+            };
+            Ok(BindMount {
+                source: (*src).to_string(),
+                target: (*dst).to_string(),
+                read_only,
+            })
+        }
+        _ => Err(format!(
+            "invalid bind mount '{spec}': expected SRC:DST[:ro|rw]"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::{parse_bind_mount, Cli, Commands, DEFAULT_ENDPOINT};
+
+    #[test]
+    fn parses_run_subcommand_with_flags() {
+        let cli = Cli::try_parse_from([
+            "ruscker",
+            "run",
+            "--name",
+            "n1",
+            "--rootfs",
+            "/tmp/rootfs",
+            "-e",
+            "A=1",
+            "-v",
+            "/host:/mnt:ro",
+            "/bin/sh",
+            "-c",
+            "echo hi",
+        ])
+        .unwrap();
+
+        assert_eq!(cli.endpoint, DEFAULT_ENDPOINT);
+        match cli.command {
+            Commands::Run(args) => {
+                assert_eq!(args.name.as_deref(), Some("n1"));
+                assert_eq!(args.env, vec!["A=1"]);
+                assert_eq!(args.mounts, vec!["/host:/mnt:ro"]);
+                assert_eq!(args.command, vec!["/bin/sh", "-c", "echo hi"]);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_bind_mount_modes_and_rejects_invalid() {
+        let rw = parse_bind_mount("/a:/b").unwrap();
+        assert!(!rw.read_only);
+        assert_eq!(rw.source, "/a");
+        assert_eq!(rw.target, "/b");
+
+        let ro = parse_bind_mount("/a:/b:ro").unwrap();
+        assert!(ro.read_only);
+
+        assert!(parse_bind_mount("/only_one").is_err());
+        assert!(parse_bind_mount("/a:/b:invalid").is_err());
+    }
+}
