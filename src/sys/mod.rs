@@ -4,6 +4,8 @@
 
 pub mod id;
 pub mod image_store;
+pub mod net_store;
+pub mod network;
 pub mod overlay;
 pub mod rootfs;
 pub mod runtime;
