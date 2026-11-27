@@ -7,12 +7,18 @@ use tokio::net::UnixStream;
 use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
-use ruscker::cli::{parse_bind_mount, Cli, Commands, ImageCommands};
+use ruscker::cli::{
+    parse_bind_mount, parse_link_endpoint, Cli, Commands, ImageCommands, LinkCommands, NetCommands,
+};
 use ruscker::proto::v1::image_service_client::ImageServiceClient;
+use ruscker::proto::v1::link_service_client::LinkServiceClient;
+use ruscker::proto::v1::network_service_client::NetworkServiceClient;
 use ruscker::proto::v1::node_service_client::NodeServiceClient;
 use ruscker::proto::v1::{
-    CreateNodeRequest, ExecRequest, ImportImageRequest, ListImagesRequest, ListNodesRequest,
-    NodeStatus, RemoveImageRequest, RemoveNodeRequest, StartNodeRequest, StopNodeRequest,
+    AttachBridgeRequest, CreateLinkRequest, CreateNetworkRequest, CreateNodeRequest,
+    DeleteLinkRequest, ExecRequest, ImportImageRequest, LinkKind, ListImagesRequest,
+    ListLinksRequest, ListNetworksRequest, ListNodesRequest, NodeStatus, RemoveImageRequest,
+    RemoveNetworkRequest, RemoveNodeRequest, StartNodeRequest, StopNodeRequest,
 };
 
 #[tokio::main]
@@ -203,6 +209,133 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                         .await?
                         .into_inner();
                     println!("{}", res.reference);
+                    Ok(0)
+                }
+            }
+        }
+        Commands::Net(net) => {
+            let mut client = NetworkServiceClient::new(channel);
+            match net.command {
+                NetCommands::Create { name, subnet } => {
+                    let res = client
+                        .create_network(CreateNetworkRequest {
+                            name,
+                            subnet: subnet.unwrap_or_default(),
+                        })
+                        .await?
+                        .into_inner();
+                    if let Some(n) = res.network {
+                        println!("{} ({}, {})", n.name, n.bridge_name, n.subnet);
+                    }
+                    Ok(0)
+                }
+                NetCommands::Ls => {
+                    let res = client
+                        .list_networks(ListNetworksRequest {})
+                        .await?
+                        .into_inner();
+                    println!(
+                        "{:<16} {:<16} {:<18} {:<8}",
+                        "NAME", "BRIDGE", "SUBNET", "NODES"
+                    );
+                    for n in res.networks {
+                        println!(
+                            "{:<16} {:<16} {:<18} {:<8}",
+                            n.name, n.bridge_name, n.subnet, n.attached_nodes
+                        );
+                    }
+                    Ok(0)
+                }
+                NetCommands::Rm { name } => {
+                    let res = client
+                        .remove_network(RemoveNetworkRequest { name })
+                        .await?
+                        .into_inner();
+                    println!("{}", res.name);
+                    Ok(0)
+                }
+            }
+        }
+        Commands::Link(link) => {
+            let mut client = LinkServiceClient::new(channel);
+            match link.command {
+                LinkCommands::Create {
+                    endpoint_a,
+                    endpoint_b,
+                    ip_a,
+                    ip_b,
+                    mtu,
+                } => {
+                    let (node_a, if_a) = parse_link_endpoint(&endpoint_a)?;
+                    let (node_b, if_b) = parse_link_endpoint(&endpoint_b)?;
+                    let res = client
+                        .create_link(CreateLinkRequest {
+                            node_a,
+                            if_a,
+                            ip_a: ip_a.unwrap_or_default(),
+                            node_b,
+                            if_b,
+                            ip_b: ip_b.unwrap_or_default(),
+                            mtu: mtu.unwrap_or(0),
+                        })
+                        .await?
+                        .into_inner();
+                    if let Some(l) = res.link {
+                        println!("{}", l.link_id);
+                    }
+                    Ok(0)
+                }
+                LinkCommands::Attach {
+                    node,
+                    network,
+                    if_name,
+                } => {
+                    let res = client
+                        .attach_bridge(AttachBridgeRequest {
+                            node_id: node,
+                            network_name: network,
+                            if_name: if_name.unwrap_or_default(),
+                        })
+                        .await?
+                        .into_inner();
+                    if let Some(l) = res.link {
+                        println!("{} ({})", l.link_id, l.ip_a);
+                    }
+                    Ok(0)
+                }
+                LinkCommands::Ls { node } => {
+                    let res = client
+                        .list_links(ListLinksRequest {
+                            node_id: node.unwrap_or_default(),
+                        })
+                        .await?
+                        .into_inner();
+                    println!(
+                        "{:<14} {:<8} {:<24} {:<24}",
+                        "LINK ID", "KIND", "END A", "END B"
+                    );
+                    for l in res.links {
+                        let kind = match LinkKind::try_from(l.kind) {
+                            Ok(LinkKind::P2pVeth) => "p2p",
+                            Ok(LinkKind::Bridge) => "bridge",
+                            _ => "unknown",
+                        };
+                        let end_a = format!("{}:{} ({})", l.node_a, l.if_a, l.ip_a);
+                        let end_b = if kind == "bridge" {
+                            l.network_name
+                        } else {
+                            format!("{}:{} ({})", l.node_b, l.if_b, l.ip_b)
+                        };
+                        println!("{:<14} {:<8} {:<24} {:<24}", l.link_id, kind, end_a, end_b);
+                    }
+                    Ok(0)
+                }
+                LinkCommands::Rm { link_id } => {
+                    let res = client
+                        .delete_link(DeleteLinkRequest { link_id })
+                        .await?
+                        .into_inner();
+                    println!("{}", res.link_id);
                     Ok(0)
                 }
             }

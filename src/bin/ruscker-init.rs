@@ -13,6 +13,9 @@ use nix::sys::wait::{waitpid, WaitStatus};
 use nix::unistd::{chdir, dup2, fork, pipe, sethostname, ForkResult};
 
 use ruscker::domain::ports::SpawnSpec;
+use ruscker::sys::network::{
+    configure_current_netns, delete_current_netns_link, NetConfigSpec, NetDelSpec,
+};
 use ruscker::sys::rootfs::setup_rootfs;
 use ruscker::sys::runtime::ExecSpec;
 
@@ -23,6 +26,8 @@ fn main() {
     let res = match mode.as_str() {
         "spawn" => run_spawn(),
         "exec" => run_exec(),
+        "net-config" => run_net_config(),
+        "net-del" => run_net_del(),
         other => Err(format!("unknown ruscker-init mode '{other}'")),
     };
 
@@ -172,4 +177,34 @@ fn exec_command(command: &[String], env: &[String]) -> Result<(), String> {
 
     let err = cmd.exec();
     Err(format!("execvp {program}: {err}"))
+}
+
+fn run_net_config() -> Result<(), String> {
+    let mut line = String::new();
+    io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| format!("read net-config spec: {e}"))?;
+    let spec: NetConfigSpec =
+        serde_json::from_str(&line).map_err(|e| format!("parse net-config spec: {e}"))?;
+
+    let ns_path = format!("/proc/{}/ns/net", spec.target_pid);
+    let file = File::open(&ns_path).map_err(|e| format!("open {ns_path}: {e}"))?;
+    setns(&file, CloneFlags::CLONE_NEWNET).map_err(|e| format!("setns net: {e}"))?;
+
+    configure_current_netns(&spec).map_err(|e| e.to_string())
+}
+
+fn run_net_del() -> Result<(), String> {
+    let mut line = String::new();
+    io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| format!("read net-del spec: {e}"))?;
+    let spec: NetDelSpec =
+        serde_json::from_str(&line).map_err(|e| format!("parse net-del spec: {e}"))?;
+
+    let ns_path = format!("/proc/{}/ns/net", spec.target_pid);
+    let file = File::open(&ns_path).map_err(|e| format!("open {ns_path}: {e}"))?;
+    setns(&file, CloneFlags::CLONE_NEWNET).map_err(|e| format!("setns net: {e}"))?;
+
+    delete_current_netns_link(&spec.ifname).map_err(|e| e.to_string())
 }
