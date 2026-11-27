@@ -225,47 +225,56 @@ All persistent state lives under `<root>` (default `/var/lib/ruscker`):
 
 ---
 
-## 6. Module Structure (Planned)
+## 6. Module Structure
 
 ```text
 proto/
 └── ruscker/v1/
-    ├── node.proto          # NodeService (Create, Start, Stop, Remove, List, Exec, Logs)
-    ├── link.proto          # LinkService (CreateLink, DeleteLink, ListLinks — bridge & P2P veth)
+    ├── node.proto          # NodeService (Create, Start, Stop, Remove, List, Inspect, Exec, ExecStream, StreamLogs)
+    ├── image.proto         # ImageService (Import, List, Remove, BuildImage)
     ├── network.proto       # NetworkService (Create, List, Remove bridge networks)
-    └── image.proto         # ImageService (Import, List, Remove, Build)
+    └── link.proto          # LinkService (CreateLink, AttachBridge, DeleteLink, ListLinks)
 
 src/
+├── lib.rs                  # Library root exporting cli, domain, grpc, proto, sys
+├── proto.rs                # Generated tonic/prost bindings (ruscker.v1)
 ├── bin/
 │   ├── ruscker.rs          # Unprivileged CLI binary (thin gRPC client)
 │   ├── rusckerd.rs         # Privileged daemon binary (tonic gRPC server + composition root)
-│   └── ruscker-init.rs     # Minimal single-threaded helper for unshare / pivot_root / exec
+│   └── ruscker-init.rs     # Single-threaded helper (spawn, exec, build-run, net-config, net-del)
 ├── cli/
-│   ├── mod.rs              # Top-level Clap commands (run, ps, exec, stop, rm, link, net, image, build)
-│   └── output.rs           # Table / JSON formatting
+│   └── mod.rs              # Clap CLI definitions & flag parsers (run, ps, exec, logs, stop, rm, image, build, net, link)
 ├── grpc/
-│   ├── mod.rs              # tonic server setup (UDS / TCP) & DomainError -> Status mapping
-│   ├── node.rs             # NodeService handler (including streaming Exec & Logs)
-│   ├── link.rs             # LinkService handler
+│   ├── mod.rs              # DomainError -> tonic::Status mapping
+│   ├── node.rs             # NodeService handler (unary + ExecStream + StreamLogs)
+│   ├── image.rs            # ImageService handler (unary + streaming BuildImage)
 │   ├── network.rs          # NetworkService handler
-│   └── image.rs            # ImageService handler
+│   └── link.rs             # LinkService handler
 ├── domain/
 │   ├── mod.rs
-│   ├── error.rs            # Unified typed domain errors (thiserror)
-│   ├── ports.rs            # Trait boundaries (RuntimeOps, MountOps, NetOps, CgroupOps, Store)
-│   ├── node.rs             # Node/container lifecycle state machine & config validation
-│   ├── link.rs             # Bridge & point-to-point veth link validation & tracking
-│   ├── image.rs            # Image manifest resolution, layer stacking, Rusckerfile parser & builder
-│   ├── network.rs          # Network lifecycle & IPAM subnet/IP allocator
-│   └── cgroup.rs           # Resource limit validation & conversion (e.g. "512m" -> bytes)
+│   ├── error.rs            # Unified typed DomainError (thiserror)
+│   ├── ports.rs            # Narrow port traits (RuntimeOps, NodeStore, ImageStore, OverlayOps, NetOps, NetworkStore, LinkStore, CgroupOps, BuildOps)
+│   ├── node.rs             # Node lifecycle state machine, validation, overlay & cgroup hooks
+│   ├── image.rs            # ImageRef parser, overlay lowerdir formatter, ImageManager
+│   ├── builder.rs          # Rusckerfile parser & ImageBuilder orchestration
+│   ├── ipam.rs             # IPv4 CIDR math, IPAM lease allocation, port-mapping & /etc/hosts renderer
+│   ├── network.rs          # Bridge network lifecycle & overlap prevention
+│   ├── link.rs             # Bridge & direct P2P veth link validation & lease tracking
+│   ├── cgroup.rs           # Memory/CPU/PID limit parsers & validation
+│   └── security.rs         # Default SecurityProfile & classic BPF seccomp denylist builder
 └── sys/
     ├── mod.rs
-    ├── runtime.rs          # Spawns ruscker-init, manages sync pipe, setns exec, process reaping
-    ├── rootfs.rs           # pivot_root, overlayfs mount/umount, /proc, /sys, /dev
-    ├── network.rs          # rtnetlink bridge, P2P veth, IP/route config + nftables NAT
-    ├── cgroup.rs           # cgroups v2 filesystem implementation
-    ├── security.rs         # capability dropping, no_new_privs, seccomp
-    └── store.rs            # Atomic JSON file persistence & tar/gzip layer extraction
+    ├── id.rs               # RandomIdGenerator (12-hex-char IDs)
+    ├── store.rs            # Atomic JsonNodeStore
+    ├── rootfs.rs           # pivot_root, bind mounts, /proc, /sys, minimal /dev
+    ├── runtime.rs          # LinuxRuntime spawning ruscker-init for spawn/exec/signals
+    ├── image_store.rs      # FsImageStore (SHA-256 deduplicated layers + safe tar extraction)
+    ├── overlay.rs          # LinuxOverlayOps (overlayfs mount/unmount)
+    ├── net_store.rs        # Atomic JsonNetworkStore & JsonLinkStore
+    ├── network.rs          # LinuxNetOps (pure rtnetlink bridges, P2P veth, IP/route config)
+    ├── cgroup.rs           # LinuxCgroupOps (cgroups v2 filesystem writer)
+    ├── builder.rs          # LinuxBuildOps (COPY/RUN layer commits)
+    └── security.rs         # prctl capability drop, capset, NO_NEW_PRIVS, seccomp BPF loader
 ```
 
 ---
