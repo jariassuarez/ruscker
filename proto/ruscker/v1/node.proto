@@ -1,0 +1,111 @@
+syntax = "proto3";
+
+package ruscker.v1;
+
+service NodeService {
+  rpc CreateNode(CreateNodeRequest) returns (CreateNodeResponse);
+  rpc StartNode(StartNodeRequest) returns (StartNodeResponse);
+  rpc StopNode(StopNodeRequest) returns (StopNodeResponse);
+  rpc RemoveNode(RemoveNodeRequest) returns (RemoveNodeResponse);
+  rpc ListNodes(ListNodesRequest) returns (ListNodesResponse);
+  rpc InspectNode(InspectNodeRequest) returns (InspectNodeResponse);
+  rpc Exec(ExecRequest) returns (ExecResponse);
+}
+
+enum NodeStatus {
+  NODE_STATUS_UNSPECIFIED = 0;
+  NODE_STATUS_CREATED = 1;
+  NODE_STATUS_RUNNING = 2;
+  NODE_STATUS_STOPPED = 3;
+  NODE_STATUS_FAILED = 4;
+}
+
+message BindMount {
+  string source = 1;
+  string target = 2;
+  bool read_only = 3;
+}
+
+message CreateNodeRequest {
+  string name = 1;
+  string hostname = 2;
+  string rootfs = 3;
+  repeated string command = 4;
+  repeated string env = 5;
+  string workdir = 6;
+  repeated BindMount mounts = 7;
+}
+
+message CreateNodeResponse {
+  string node_id = 1;
+}
+
+message StartNodeRequest {
+  string node_id = 1;
+}
+
+message StartNodeResponse {
+  string node_id = 1;
+  int32 pid = 2;
+}
+
+message StopNodeRequest {
+  string node_id = 1;
+  uint32 timeout_seconds = 2;
+}
+
+message StopNodeResponse {
+  string node_id = 1;
+}
+
+message RemoveNodeRequest {
+  string node_id = 1;
+  bool force = 2;
+}
+
+message RemoveNodeResponse {
+  string node_id = 1;
+}
+
+message ListNodesRequest {
+  bool include_stopped = 1;
+}
+
+message NodeSummary {
+  string node_id = 1;
+  string name = 2;
+  string hostname = 3;
+  NodeStatus status = 4;
+  int32 pid = 5;
+}
+
+message ListNodesResponse {
+  repeated NodeSummary nodes = 1;
+}
+
+message InspectNodeRequest {
+  string node_id = 1;
+}
+
+message InspectNodeResponse {
+  NodeSummary summary = 1;
+  string rootfs = 2;
+  repeated string command = 3;
+  repeated string env = 4;
+  string workdir = 5;
+  repeated BindMount mounts = 6;
+  int32 exit_code = 7;
+}
+
+message ExecRequest {
+  string node_id = 1;
+  repeated string command = 2;
+  repeated string env = 3;
+  string workdir = 4;
+}
+
+message ExecResponse {
+  int32 exit_code = 1;
+  bytes stdout = 2;
+  bytes stderr = 3;
+}
