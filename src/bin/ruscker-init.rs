@@ -13,6 +13,7 @@ use nix::sys::wait::{waitpid, WaitStatus};
 use nix::unistd::{chdir, dup2, fork, pipe, sethostname, ForkResult};
 
 use ruscker::domain::ports::SpawnSpec;
+use ruscker::sys::builder::BuildRunSpec;
 use ruscker::sys::network::{
     configure_current_netns, delete_current_netns_link, NetConfigSpec, NetDelSpec,
 };
@@ -26,6 +27,7 @@ fn main() {
     let res = match mode.as_str() {
         "spawn" => run_spawn(),
         "exec" => run_exec(),
+        "build-run" => run_build_step(),
         "net-config" => run_net_config(),
         "net-del" => run_net_del(),
         other => Err(format!("unknown ruscker-init mode '{other}'")),
@@ -227,4 +229,43 @@ fn run_net_del() -> Result<(), String> {
     setns(&file, CloneFlags::CLONE_NEWNET).map_err(|e| format!("setns net: {e}"))?;
 
     delete_current_netns_link(&spec.ifname).map_err(|e| e.to_string())
+}
+
+fn run_build_step() -> Result<(), String> {
+    let raw = std::env::var("RUSCKER_BUILD_SPEC")
+        .map_err(|_| "missing RUSCKER_BUILD_SPEC environment variable".to_string())?;
+    let spec: BuildRunSpec =
+        serde_json::from_str(&raw).map_err(|e| format!("parse build-run spec: {e}"))?;
+
+    let flags = CloneFlags::CLONE_NEWUTS
+        | CloneFlags::CLONE_NEWPID
+        | CloneFlags::CLONE_NEWNS
+        | CloneFlags::CLONE_NEWIPC
+        | CloneFlags::CLONE_NEWNET;
+    unshare(flags).map_err(|e| format!("unshare: {e}"))?;
+
+    // SAFETY: `ruscker-init` is strictly single-threaded; fork enters new PID namespace.
+    match unsafe { fork().map_err(|e| format!("fork: {e}"))? } {
+        ForkResult::Parent { child } => match waitpid(child, None) {
+            Ok(WaitStatus::Exited(_, code)) => std::process::exit(code),
+            Ok(WaitStatus::Signaled(_, sig, _)) => std::process::exit(128 + sig as i32),
+            Ok(_) => std::process::exit(1),
+            Err(e) => Err(format!("waitpid: {e}")),
+        },
+        ForkResult::Child => {
+            sethostname("ruscker-build").map_err(|e| format!("sethostname: {e}"))?;
+            setup_rootfs(&spec.rootfs, &[]).map_err(|e| e.to_string())?;
+            if !spec.workdir.is_empty() {
+                std::fs::create_dir_all(&spec.workdir)
+                    .map_err(|e| format!("mkdir workdir: {e}"))?;
+                chdir(spec.workdir.as_str()).map_err(|e| format!("chdir workdir: {e}"))?;
+            }
+            let cmd = vec!["/bin/sh".to_string(), "-c".to_string(), spec.command];
+            if let Err(err) = exec_command(&cmd, &spec.env) {
+                eprintln!("build-run exec failed: {err}");
+                std::process::exit(127);
+            }
+            unreachable!("exec should replace child process")
+        }
+    }
 }

@@ -41,10 +41,26 @@ pub enum Commands {
     Logs(LogsArgs),
     /// Manage local container images
     Image(ImageArgs),
+    /// Build a custom image from a Rusckerfile
+    Build(BuildArgs),
     /// Manage bridge networks
     Net(NetArgs),
     /// Manage point-to-point veth and bridge links
     Link(LinkArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct BuildArgs {
+    /// Target image tag (<name>:<tag>)
+    #[arg(short = 't', long = "tag")]
+    pub tag: String,
+
+    /// Path to Rusckerfile (defaults to <context_dir>/Rusckerfile)
+    #[arg(short = 'f', long = "file")]
+    pub file: Option<PathBuf>,
+
+    /// Build context directory
+    pub context_dir: PathBuf,
 }
 
 #[derive(Debug, Args)]
@@ -188,8 +204,8 @@ pub struct RunArgs {
     #[arg(long = "pids-limit")]
     pub pids_limit: Option<u64>,
 
-    /// Command and arguments to run inside the node
-    #[arg(required = true, trailing_var_arg = true)]
+    /// Command and arguments to run inside the node (optional when --image defines CMD)
+    #[arg(trailing_var_arg = true)]
     pub command: Vec<String>,
 }
 
