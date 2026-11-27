@@ -1,0 +1,69 @@
+syntax = "proto3";
+
+package ruscker.v1;
+
+service LinkService {
+  rpc CreateLink(CreateLinkRequest) returns (CreateLinkResponse);
+  rpc AttachBridge(AttachBridgeRequest) returns (AttachBridgeResponse);
+  rpc DeleteLink(DeleteLinkRequest) returns (DeleteLinkResponse);
+  rpc ListLinks(ListLinksRequest) returns (ListLinksResponse);
+}
+
+enum LinkKind {
+  LINK_KIND_UNSPECIFIED = 0;
+  LINK_KIND_P2P_VETH = 1;
+  LINK_KIND_BRIDGE = 2;
+}
+
+message LinkSummary {
+  string link_id = 1;
+  LinkKind kind = 2;
+  string node_a = 3;
+  string if_a = 4;
+  string ip_a = 5;
+  string node_b = 6;
+  string if_b = 7;
+  string ip_b = 8;
+  string network_name = 9;
+  uint32 mtu = 10;
+}
+
+message CreateLinkRequest {
+  string node_a = 1;
+  string if_a = 2;
+  string ip_a = 3;
+  string node_b = 4;
+  string if_b = 5;
+  string ip_b = 6;
+  uint32 mtu = 7;
+}
+
+message CreateLinkResponse {
+  LinkSummary link = 1;
+}
+
+message AttachBridgeRequest {
+  string node_id = 1;
+  string network_name = 2;
+  string if_name = 3;
+}
+
+message AttachBridgeResponse {
+  LinkSummary link = 1;
+}
+
+message DeleteLinkRequest {
+  string link_id = 1;
+}
+
+message DeleteLinkResponse {
+  string link_id = 1;
+}
+
+message ListLinksRequest {
+  string node_id = 1;
+}
+
+message ListLinksResponse {
+  repeated LinkSummary links = 1;
+}
