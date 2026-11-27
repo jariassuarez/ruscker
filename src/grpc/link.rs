@@ -10,9 +10,10 @@ use crate::domain::ports::{
 use crate::grpc::map_domain_error;
 use crate::proto::v1::link_service_server::LinkService;
 use crate::proto::v1::{
-    AttachBridgeRequest, AttachBridgeResponse, CreateLinkRequest, CreateLinkResponse,
-    DeleteLinkRequest, DeleteLinkResponse, LinkKind as ProtoLinkKind, LinkSummary,
-    ListLinksRequest, ListLinksResponse, UpdateLinkRequest, UpdateLinkResponse,
+    AttachBridgeRequest, AttachBridgeResponse, BatchCreateLinksRequest, BatchCreateLinksResponse,
+    BatchLinkResult, CreateLinkRequest, CreateLinkResponse, DeleteLinkRequest, DeleteLinkResponse,
+    LinkKind as ProtoLinkKind, LinkSummary, ListLinksRequest, ListLinksResponse, UpdateLinkRequest,
+    UpdateLinkResponse,
 };
 
 pub struct LinkGrpcService<LS, NS, NetS, Net, I> {
@@ -135,6 +136,49 @@ where
         Ok(Response::new(ListLinksResponse {
             links: records.into_iter().map(to_proto_link).collect(),
         }))
+    }
+
+    async fn batch_create_links(
+        &self,
+        request: Request<BatchCreateLinksRequest>,
+    ) -> Result<Response<BatchCreateLinksResponse>, Status> {
+        let links = request.into_inner().links;
+        if links.is_empty() {
+            return Err(Status::invalid_argument(
+                "batch_create_links requires at least one link",
+            ));
+        }
+
+        let mgr = Arc::clone(&self.manager);
+        let results = tokio::task::spawn_blocking(move || {
+            let mut out = Vec::with_capacity(links.len());
+            for req in links {
+                let spec = CreateP2pLinkSpec {
+                    node_a: req.node_a,
+                    if_a: req.if_a,
+                    ip_a: (!req.ip_a.is_empty()).then_some(req.ip_a),
+                    node_b: req.node_b,
+                    if_b: req.if_b,
+                    ip_b: (!req.ip_b.is_empty()).then_some(req.ip_b),
+                    mtu: (req.mtu > 0).then_some(req.mtu),
+                };
+                match mgr.create_p2p_link(spec) {
+                    Ok(rec) => out.push(BatchLinkResult {
+                        link: Some(to_proto_link(rec)),
+                        error: String::new(),
+                    }),
+                    Err(err) => out.push(BatchLinkResult {
+                        link: None,
+                        error: err.to_string(),
+                    }),
+                }
+            }
+            out
+        })
+        .await
+        .map_err(|e| Status::internal(e.to_string()))?;
+
+        Ok(Response::new(BatchCreateLinksResponse { results }))
     }
 }
 
