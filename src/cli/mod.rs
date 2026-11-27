@@ -37,6 +37,35 @@ pub enum Commands {
     Stop(StopArgs),
     /// Remove a node
     Rm(RmArgs),
+    /// Manage local container images
+    Image(ImageArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ImageArgs {
+    #[command(subcommand)]
+    pub command: ImageCommands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ImageCommands {
+    /// Import a rootfs tarball (.tar or .tar.gz) as a local image
+    Import {
+        /// Path to the rootfs tarball
+        tarball: PathBuf,
+        /// Target image reference (<name>:<tag>)
+        reference: String,
+    },
+    /// List local images
+    Ls,
+    /// Remove a local image
+    Rm {
+        /// Force removal even if referenced by a node
+        #[arg(short = 'f', long = "force", default_value_t = false)]
+        force: bool,
+        /// Image reference (<name>:<tag>)
+        reference: String,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -49,9 +78,13 @@ pub struct RunArgs {
     #[arg(long)]
     pub hostname: Option<String>,
 
-    /// Path to the root filesystem directory
-    #[arg(long)]
-    pub rootfs: PathBuf,
+    /// Path to a raw root filesystem directory (alternative to --image)
+    #[arg(long, conflicts_with = "image")]
+    pub rootfs: Option<PathBuf>,
+
+    /// Local image reference (<name>:<tag>) mounted via overlayfs
+    #[arg(long, conflicts_with = "rootfs")]
+    pub image: Option<String>,
 
     /// Environment variables (KEY=VALUE)
     #[arg(short = 'e', long = "env")]

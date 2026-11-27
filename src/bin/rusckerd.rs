@@ -8,10 +8,15 @@ use tokio::net::UnixListener;
 use tokio_stream::wrappers::UnixListenerStream;
 use tonic::transport::Server;
 
+use ruscker::domain::image::ImageManager;
 use ruscker::domain::node::NodeManager;
+use ruscker::grpc::image::ImageGrpcService;
 use ruscker::grpc::node::NodeGrpcService;
+use ruscker::proto::v1::image_service_server::ImageServiceServer;
 use ruscker::proto::v1::node_service_server::NodeServiceServer;
 use ruscker::sys::id::RandomIdGenerator;
+use ruscker::sys::image_store::FsImageStore;
+use ruscker::sys::overlay::LinuxOverlayOps;
 use ruscker::sys::runtime::LinuxRuntime;
 use ruscker::sys::store::JsonNodeStore;
 
@@ -46,14 +51,27 @@ async fn main() {
 
 async fn run_daemon(args: DaemonArgs) -> Result<(), Box<dyn std::error::Error>> {
     let runtime = Arc::new(LinuxRuntime::discover()?);
-    let store = Arc::new(JsonNodeStore::new(&args.root)?);
+    let node_store = Arc::new(JsonNodeStore::new(&args.root)?);
+    let image_store = Arc::new(FsImageStore::new(&args.root)?);
+    let overlay_ops = Arc::new(LinuxOverlayOps::new(&args.root));
     let id_gen = Arc::new(RandomIdGenerator::new());
-    let manager = Arc::new(NodeManager::new(runtime, store, id_gen));
-    let service = NodeServiceServer::new(NodeGrpcService::new(manager));
+
+    let node_manager = Arc::new(
+        NodeManager::new(runtime, node_store.clone(), id_gen)
+            .with_image_overlay(image_store.clone(), overlay_ops),
+    );
+    let image_manager = Arc::new(ImageManager::new(image_store, node_store));
+
+    let node_service = NodeServiceServer::new(NodeGrpcService::new(node_manager));
+    let image_service = ImageServiceServer::new(ImageGrpcService::new(image_manager));
 
     if let Some(addr) = args.listen {
         eprintln!("rusckerd listening on tcp://{addr}");
-        Server::builder().add_service(service).serve(addr).await?;
+        Server::builder()
+            .add_service(node_service)
+            .add_service(image_service)
+            .serve(addr)
+            .await?;
         return Ok(());
     }
 
@@ -69,7 +87,8 @@ async fn run_daemon(args: DaemonArgs) -> Result<(), Box<dyn std::error::Error>> 
     eprintln!("rusckerd listening on unix://{}", args.socket.display());
 
     Server::builder()
-        .add_service(service)
+        .add_service(node_service)
+        .add_service(image_service)
         .serve_with_incoming(incoming)
         .await?;
 
