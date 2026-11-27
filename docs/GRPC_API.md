@@ -1,0 +1,76 @@
+# gRPC API Reference — `ruscker.v1`
+
+All control-plane communication with `rusckerd` uses **gRPC over HTTP/2 with Protobuf v3** (`proto/ruscker/v1/*.proto`). External tools, topology orchestrators, and test harnesses can generate clients in any language (Rust, Go, Python, etc.) directly from `proto/ruscker/v1/`.
+
+- **Default Endpoint:** Unix domain socket `unix:///run/ruscker/rusckerd.sock`
+- **Optional TCP Endpoint:** `http://<host>:<port>` (when `rusckerd --listen <addr:port>` is configured)
+- **Proto Package:** `ruscker.v1`
+
+---
+
+## 1. Error & Status Code Mapping
+
+All services translate typed `DomainError` variants into standard gRPC status codes:
+
+| `DomainError` | gRPC `Code` | Typical Causes |
+| :--- | :--- | :--- |
+| `InvalidConfig` | `INVALID_ARGUMENT` (3) | Invalid name/hostname, malformed CIDR/memory/CPU limit, path traversal (`..`), invalid `Rusckerfile` syntax |
+| `NotFound` | `NOT_FOUND` (5) | Unknown node, image, network, link, or tarball path |
+| `AlreadyExists` | `ALREADY_EXISTS` (6) | Duplicate node/network name, overlapping subnet, interface name already attached to node |
+| `InvalidState` | `FAILED_PRECONDITION` (9) | `Exec`/`CreateLink` on non-running node, `RemoveNode` on running node without `force`, `RemoveNetwork` with active leases, exhausted IPAM subnet |
+| `PermissionDenied` | `PERMISSION_DENIED` (7) | Missing Linux capabilities (`CAP_SYS_ADMIN` / `CAP_NET_ADMIN`) |
+| `System` | `INTERNAL` (13) | Unexpected kernel/OS or I/O failure |
+
+---
+
+## 2. `NodeService` (`proto/ruscker/v1/node.proto`)
+
+| RPC | Streaming | Request → Response | Description |
+| :--- | :--- | :--- | :--- |
+| `CreateNode` | Unary | `CreateNodeRequest` → `CreateNodeResponse` | Validates config, mounts `overlayfs` (when `image` is set), inherits image defaults (`cmd`, `env`, `workdir`), persists `Created` state. |
+| `StartNode` | Unary | `StartNodeRequest` → `StartNodeResponse` | Spawns isolated node via `ruscker-init`, applies `cgroups v2` limits, transitions to `Running` and returns `pid`. |
+| `StopNode` | Unary | `StopNodeRequest` → `StopNodeResponse` | Sends `SIGTERM`, waits `timeout_seconds` (default 10s), then `SIGKILL`; updates state to `Stopped`. |
+| `RemoveNode` | Unary | `RemoveNodeRequest` → `RemoveNodeResponse` | Stops node if `force=true`, removes cgroup, unmounts `overlayfs`, deletes state directory. |
+| `ListNodes` | Unary | `ListNodesRequest` → `ListNodesResponse` | Refreshes process liveness and returns `NodeSummary` list (`include_stopped` controls filtering). |
+| `InspectNode` | Unary | `InspectNodeRequest` → `InspectNodeResponse` | Returns full config, `summary`, `mounts`, `exit_code`, and `limits`. |
+| `Exec` | Unary | `ExecRequest` → `ExecResponse` | Runs a non-interactive command inside a running node's namespaces; returns `exit_code`, `stdout`, `stderr`. |
+| `ExecStream` | Bi-di | `stream ExecStreamInput` → `stream ExecStreamOutput` | Interactive command execution. First client message **must** be `ExecStart`; subsequent messages carry `stdin` bytes. Server streams `stdout`/`stderr` chunks and terminates with `exit_code`. |
+| `StreamLogs` | Server | `StreamLogsRequest` → `stream LogChunk` | Streams captured `stdout.log` / `stderr.log` chunks (`is_stderr` flag). When `follow=true`, tails live output until the node stops. |
+
+### `NodeStatus` Enum
+`NODE_STATUS_UNSPECIFIED (0)`, `NODE_STATUS_CREATED (1)`, `NODE_STATUS_RUNNING (2)`, `NODE_STATUS_STOPPED (3)`, `NODE_STATUS_FAILED (4)`.
+
+---
+
+## 3. `ImageService` (`proto/ruscker/v1/image.proto`)
+
+| RPC | Streaming | Request → Response | Description |
+| :--- | :--- | :--- | :--- |
+| `ImportImage` | Unary | `ImportImageRequest` → `ImportImageResponse` | Hashes `.tar` / `.tar.gz` with SHA-256, safely extracts into deduplicated layer store, and saves manifest (`name:tag`). |
+| `ListImages` | Unary | `ListImagesRequest` → `ListImagesResponse` | Lists all local image manifests (`name`, `tag`, `layers`, `created_at`). |
+| `RemoveImage` | Unary | `RemoveImageRequest` → `RemoveImageResponse` | Checks active node references (unless `force=true`), removes manifest, and prunes unreferenced SHA-256 layers. |
+| `BuildImage` | Server | `BuildImageRequest` → `stream BuildProgress` | Parses `Rusckerfile`, executes `FROM`/`WORKDIR`/`ENV`/`COPY`/`RUN`/`CMD` steps, streams step logs, and sends final `done=true` message with `ImageSummary`. |
+
+---
+
+## 4. `NetworkService` (`proto/ruscker/v1/network.proto`)
+
+| RPC | Streaming | Request → Response | Description |
+| :--- | :--- | :--- | :--- |
+| `CreateNetwork` | Unary | `CreateNetworkRequest` → `CreateNetworkResponse` | Creates a Linux bridge (`rbr-<name>`), assigns `.1` gateway IP, and persists IPAM state. Auto-allocates a non-overlapping `/24` from `172.21.0.0/16` if `subnet` is empty. |
+| `ListNetworks` | Unary | `ListNetworksRequest` → `ListNetworksResponse` | Lists bridge networks (`name`, `bridge_name`, `subnet`, `gateway`, `attached_nodes`). |
+| `RemoveNetwork` | Unary | `RemoveNetworkRequest` → `RemoveNetworkResponse` | Deletes Linux bridge and IPAM state; fails with `FAILED_PRECONDITION` if nodes are still attached. |
+
+---
+
+## 5. `LinkService` (`proto/ruscker/v1/link.proto`)
+
+| RPC | Streaming | Request → Response | Description |
+| :--- | :--- | :--- | :--- |
+| `CreateLink` | Unary | `CreateLinkRequest` → `CreateLinkResponse` | Creates a **direct point-to-point `veth` pair** between two distinct running nodes (`node_a:if_a` ↔ `node_b:if_b`) with optional `ip_a`, `ip_b` (CIDR), and `mtu`. |
+| `AttachBridge` | Unary | `AttachBridgeRequest` → `AttachBridgeResponse` | Allocates the next IPv4 lease from `network_name`, creates a `veth` pair attached to the host bridge, moves peer into `node_id` as `if_name` (default `eth0`), and configures IP + default route. |
+| `DeleteLink` | Unary | `DeleteLinkRequest` → `DeleteLinkResponse` | Removes the kernel `veth` interface (automatically destroying its peer), releases any IPAM lease, and deletes link metadata. |
+| `ListLinks` | Unary | `ListLinksRequest` → `ListLinksResponse` | Lists all active links (optionally filtered by `node_id` or node name). |
+
+### `LinkKind` Enum
+`LINK_KIND_UNSPECIFIED (0)`, `LINK_KIND_P2P_VETH (1)`, `LINK_KIND_BRIDGE (2)`.

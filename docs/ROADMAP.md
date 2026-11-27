@@ -4,6 +4,20 @@ This roadmap sequences `ruscker` into small, independently verifiable phases. Ev
 
 ---
 
+## Phase Status Summary
+
+| Phase | Scope | Status | PR |
+| :--- | :--- | :---: | :---: |
+| **Phase 0** | Project foundation, `NodeService` proto, layered skeleton, CI gates | **Done** | #1 |
+| **Phase 1** | `rusckerd` gRPC daemon, `ruscker-init` isolation, `ruscker` CLI, unary `Exec` | **Done** | #2 |
+| **Phase 2** | Content-addressed images (`ImageService`), `overlayfs` layering, tar safety | **Done** | #3 |
+| **Phase 3** | Bridge networks (`NetworkService`), direct P2P `veth` links (`LinkService`), IPAM, `rtnetlink` | **Done** | #5 |
+| **Phase 4** | `cgroups v2` limits, container log capture/`StreamLogs`, bidirectional `ExecStream` | **Done** | #6 |
+| **Phase 5** | `Rusckerfile` parser, `LinuxBuildOps`, streaming `ImageService.BuildImage`, default `CMD` inheritance | **Done** | #7 |
+| **Phase 6** | Capability dropping, `PR_SET_NO_NEW_PRIVS`, classic BPF `seccomp` denylist | **Done** | #8 |
+
+> **Deferred Stretch Goals (not yet implemented):** `nftables` NAT masquerading & DNAT `-p` port forwarding, embedded DNS server, OCI registry `pull`, mTLS for TCP gRPC listeners, and rootless mode (`CLONE_NEWUSER` + `pasta`).
+
 ## Phase Overview
 
 ```mermaid

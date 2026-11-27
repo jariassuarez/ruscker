@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package ruscker.v1;
+
+service NetworkService {
+  rpc CreateNetwork(CreateNetworkRequest) returns (CreateNetworkResponse);
+  rpc ListNetworks(ListNetworksRequest) returns (ListNetworksResponse);
+  rpc RemoveNetwork(RemoveNetworkRequest) returns (RemoveNetworkResponse);
+}
+
+message NetworkSummary {
+  string name = 1;
+  string bridge_name = 2;
+  string subnet = 3;
+  string gateway = 4;
+  uint32 attached_nodes = 5;
+}
+
+message CreateNetworkRequest {
+  string name = 1;
+  string subnet = 2;
+}
+
+message CreateNetworkResponse {
+  NetworkSummary network = 1;
+}
+
+message ListNetworksRequest {}
+
+message ListNetworksResponse {
+  repeated NetworkSummary networks = 1;
+}
+
+message RemoveNetworkRequest {
+  string name = 1;
+}
+
+message RemoveNetworkResponse {
+  string name = 1;
+}
