@@ -1,0 +1,23 @@
+[Unit]
+Description=ruscker container runtime gRPC daemon
+Documentation=https://github.com/jariassuarez/ruscker
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/rusckerd --socket /run/ruscker/rusckerd.sock --root /var/lib/ruscker
+Restart=on-failure
+RestartSec=2s
+RuntimeDirectory=ruscker
+RuntimeDirectoryMode=0755
+StateDirectory=ruscker
+StateDirectoryMode=0750
+LimitNOFILE=1048576
+LimitNPROC=infinity
+TasksMax=infinity
+Delegate=yes
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

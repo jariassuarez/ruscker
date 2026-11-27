@@ -92,6 +92,11 @@ async fn run_daemon(args: DaemonArgs) -> Result<(), Box<dyn std::error::Error>> 
             .with_cgroups(cgroup_ops)
             .with_logs_root(args.root.clone()),
     );
+    match node_manager.reconcile_on_startup() {
+        Ok(0) => {}
+        Ok(n) => eprintln!("rusckerd reconciled {n} stopped node(s) on startup"),
+        Err(err) => eprintln!("rusckerd startup reconciliation warning: {err}"),
+    }
     let image_manager = Arc::new(ImageManager::new(image_store.clone(), node_store.clone()));
     let build_ops = Arc::new(LinuxBuildOps::discover(args.root.clone())?);
     let registry_ops = Arc::new(OciRegistryClient::new(args.root.clone()));
