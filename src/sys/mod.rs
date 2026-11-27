@@ -2,6 +2,7 @@
 //!
 //! All `unsafe` syscall boundaries live in this layer with explicit `// SAFETY:` comments.
 
+pub mod cgroup;
 pub mod id;
 pub mod image_store;
 pub mod net_store;

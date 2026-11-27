@@ -141,29 +141,22 @@ impl RuntimeOps for LinuxRuntime {
             workdir: workdir.to_string(),
         };
 
-        let mut child = Command::new(&self.init_bin)
+        let payload = serde_json::to_string(&exec_spec)
+            .map_err(|e| DomainError::System(format!("serialize exec spec: {e}")))?;
+
+        let output = Command::new(&self.init_bin)
             .arg("exec")
-            .stdin(Stdio::piped())
+            .env("RUSCKER_EXEC_SPEC", payload)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()
+            .output()
             .map_err(|e| {
                 DomainError::System(format!(
                     "failed to spawn {} exec: {e}",
                     self.init_bin.display()
                 ))
             })?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            let payload = serde_json::to_string(&exec_spec)
-                .map_err(|e| DomainError::System(format!("serialize exec spec: {e}")))?;
-            writeln!(stdin, "{payload}")
-                .map_err(|e| DomainError::System(format!("write exec spec: {e}")))?;
-        }
-
-        let output = child
-            .wait_with_output()
-            .map_err(|e| DomainError::System(format!("wait for exec helper: {e}")))?;
 
         let exit_code = output.status.code().unwrap_or(1);
         Ok(ExecOutput {

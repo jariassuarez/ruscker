@@ -37,6 +37,8 @@ pub enum Commands {
     Stop(StopArgs),
     /// Remove a node
     Rm(RmArgs),
+    /// Stream stdout/stderr logs from a node
+    Logs(LogsArgs),
     /// Manage local container images
     Image(ImageArgs),
     /// Manage bridge networks
@@ -174,9 +176,31 @@ pub struct RunArgs {
     #[arg(short = 'v', long = "volume")]
     pub mounts: Vec<String>,
 
+    /// Memory limit (e.g. 256m, 1g)
+    #[arg(long)]
+    pub memory: Option<String>,
+
+    /// CPU quota in cores (e.g. 0.5, 2.0)
+    #[arg(long)]
+    pub cpus: Option<String>,
+
+    /// Maximum number of processes/threads in the node
+    #[arg(long = "pids-limit")]
+    pub pids_limit: Option<u64>,
+
     /// Command and arguments to run inside the node
     #[arg(required = true, trailing_var_arg = true)]
     pub command: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct LogsArgs {
+    /// Follow live log output while the node is running
+    #[arg(short = 'f', long = "follow", default_value_t = false)]
+    pub follow: bool,
+
+    /// Node ID or name
+    pub node: String,
 }
 
 #[derive(Debug, Args)]
@@ -188,6 +212,10 @@ pub struct PsArgs {
 
 #[derive(Debug, Args)]
 pub struct ExecArgs {
+    /// Stream stdin/stdout/stderr over bidirectional gRPC ExecStream
+    #[arg(short = 'i', long = "interactive", default_value_t = false)]
+    pub interactive: bool,
+
     /// Environment variables (KEY=VALUE)
     #[arg(short = 'e', long = "env")]
     pub env: Vec<String>,

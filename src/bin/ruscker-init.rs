@@ -100,11 +100,28 @@ fn run_spawn() -> Result<(), String> {
 }
 
 fn init_child_and_exec(spec: &SpawnSpec) -> Result<(), String> {
+    // Open host-side log files *before* pivot_root so open FDs remain valid inside container.
+    let log_files = if let Some(ref log_dir) = spec.log_dir {
+        std::fs::create_dir_all(log_dir).map_err(|e| format!("create log dir: {e}"))?;
+        let out = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_dir.join("stdout.log"))
+            .map_err(|e| format!("open stdout.log: {e}"))?;
+        let err = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_dir.join("stderr.log"))
+            .map_err(|e| format!("open stderr.log: {e}"))?;
+        Some((out, err))
+    } else {
+        None
+    };
+
     sethostname(&spec.hostname).map_err(|e| format!("sethostname: {e}"))?;
     setup_rootfs(&spec.rootfs, &spec.mounts).map_err(|e| e.to_string())?;
     chdir(&spec.workdir).map_err(|e| format!("chdir workdir: {e}"))?;
 
-    // Detach stdio from daemon pipes so background node does not block daemon readers.
     let devnull = OpenOptions::new()
         .read(true)
         .write(true)
@@ -112,19 +129,22 @@ fn init_child_and_exec(spec: &SpawnSpec) -> Result<(), String> {
         .map_err(|e| format!("open /dev/null: {e}"))?;
     let null_fd = devnull.as_raw_fd();
     let _ = dup2(null_fd, 0);
-    let _ = dup2(null_fd, 1);
-    let _ = dup2(null_fd, 2);
+
+    if let Some((out, err)) = log_files {
+        let _ = dup2(out.as_raw_fd(), 1);
+        let _ = dup2(err.as_raw_fd(), 2);
+    } else {
+        let _ = dup2(null_fd, 1);
+        let _ = dup2(null_fd, 2);
+    }
 
     exec_command(&spec.command, &spec.env)
 }
 
 fn run_exec() -> Result<(), String> {
-    let mut line = String::new();
-    io::stdin()
-        .read_line(&mut line)
-        .map_err(|e| format!("read exec spec: {e}"))?;
-    let spec: ExecSpec =
-        serde_json::from_str(&line).map_err(|e| format!("parse exec spec: {e}"))?;
+    let raw = std::env::var("RUSCKER_EXEC_SPEC")
+        .map_err(|_| "missing RUSCKER_EXEC_SPEC environment variable".to_string())?;
+    let spec: ExecSpec = serde_json::from_str(&raw).map_err(|e| format!("parse exec spec: {e}"))?;
 
     let ns_order = [
         ("ipc", CloneFlags::CLONE_NEWIPC),

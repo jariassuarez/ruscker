@@ -10,6 +10,15 @@ service NodeService {
   rpc ListNodes(ListNodesRequest) returns (ListNodesResponse);
   rpc InspectNode(InspectNodeRequest) returns (InspectNodeResponse);
   rpc Exec(ExecRequest) returns (ExecResponse);
+  rpc ExecStream(stream ExecStreamInput) returns (stream ExecStreamOutput);
+  rpc StreamLogs(StreamLogsRequest) returns (stream LogChunk);
+}
+
+message ResourceLimits {
+  uint64 memory_bytes = 1;
+  uint64 cpu_quota_us = 2;
+  uint64 cpu_period_us = 3;
+  uint64 pids_limit = 4;
 }
 
 enum NodeStatus {
@@ -35,6 +44,7 @@ message CreateNodeRequest {
   string workdir = 6;
   repeated BindMount mounts = 7;
   string image = 8;
+  ResourceLimits limits = 9;
 }
 
 message CreateNodeResponse {
@@ -96,6 +106,7 @@ message InspectNodeResponse {
   string workdir = 5;
   repeated BindMount mounts = 6;
   int32 exit_code = 7;
+  ResourceLimits limits = 8;
 }
 
 message ExecRequest {
@@ -109,4 +120,36 @@ message ExecResponse {
   int32 exit_code = 1;
   bytes stdout = 2;
   bytes stderr = 3;
+}
+
+message ExecStart {
+  string node_id = 1;
+  repeated string command = 2;
+  repeated string env = 3;
+  string workdir = 4;
+}
+
+message ExecStreamInput {
+  oneof payload {
+    ExecStart start = 1;
+    bytes stdin = 2;
+  }
+}
+
+message ExecStreamOutput {
+  oneof payload {
+    bytes stdout = 1;
+    bytes stderr = 2;
+    int32 exit_code = 3;
+  }
+}
+
+message StreamLogsRequest {
+  string node_id = 1;
+  bool follow = 2;
+}
+
+message LogChunk {
+  bytes data = 1;
+  bool is_stderr = 2;
 }

@@ -509,3 +509,143 @@ fn phase3_p2p_veth_and_bridge_interconnection() {
 
     let _ = fs::remove_dir_all(&test_dir);
 }
+
+#[test]
+#[ignore = "requires root: sudo -E cargo test --test integration -- --ignored"]
+fn phase4_cgroups_logs_and_exec_stream() {
+    use std::io::Write;
+
+    let tarball = find_alpine_tarball();
+    let test_dir = std::env::temp_dir().join(format!("ruscker-p4-{}", std::process::id()));
+    let state_root = test_dir.join("state");
+    let socket = test_dir.join("rusckerd.sock");
+
+    let _ = fs::remove_dir_all(&test_dir);
+    fs::create_dir_all(&state_root).expect("create state dir");
+
+    let daemon_bin = PathBuf::from(env!("CARGO_BIN_EXE_rusckerd"));
+    let cli_bin = PathBuf::from(env!("CARGO_BIN_EXE_ruscker"));
+    let init_bin = PathBuf::from(env!("CARGO_BIN_EXE_ruscker-init"));
+
+    let _daemon = ChildGuard(
+        Command::new(&daemon_bin)
+            .env("RUSCKER_INIT_BIN", &init_bin)
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--root")
+            .arg(&state_root)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("spawn rusckerd"),
+    );
+
+    wait_for_socket(&socket, Duration::from_secs(5));
+    let endpoint = format!("unix://{}", socket.display());
+
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "image", "import"])
+        .arg(&tarball)
+        .arg("alpine:p4")
+        .status()
+        .expect("image import")
+        .success());
+
+    // 1. Run node with cgroups v2 limits and stdout log output
+    let run_out = Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "run",
+            "--name",
+            "cg-node",
+            "--image",
+            "alpine:p4",
+            "--memory",
+            "64m",
+            "--pids-limit",
+            "16",
+            "/bin/sh",
+            "-c",
+            "echo hello-from-logs; sleep 60",
+        ])
+        .output()
+        .expect("run cg-node");
+    assert!(
+        run_out.status.success(),
+        "run cg-node failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    let node_id = String::from_utf8_lossy(&run_out.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+
+    // Give container shell a moment to flush stdout
+    thread::sleep(Duration::from_millis(200));
+
+    // 2. Verify cgroups v2 files were written
+    let cg_dir = PathBuf::from("/sys/fs/cgroup/ruscker").join(&node_id);
+    assert_eq!(
+        fs::read_to_string(cg_dir.join("pids.max")).unwrap().trim(),
+        "16"
+    );
+    assert_eq!(
+        fs::read_to_string(cg_dir.join("memory.max"))
+            .unwrap()
+            .trim(),
+        "67108864"
+    );
+
+    // 3. Verify StreamLogs returns captured stdout
+    let logs_out = Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "logs", "cg-node"])
+        .output()
+        .expect("ruscker logs");
+    assert!(logs_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&logs_out.stdout).contains("hello-from-logs"),
+        "unexpected logs: {}",
+        String::from_utf8_lossy(&logs_out.stdout)
+    );
+
+    // 4. Verify bidirectional ExecStream relays stdin -> stdout
+    let mut exec_child = Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "exec", "-i", "cg-node", "/bin/cat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn exec -i");
+    exec_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"ping-stream\n")
+        .unwrap();
+    let exec_out = exec_child.wait_with_output().expect("wait exec -i");
+    assert!(exec_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&exec_out.stdout), "ping-stream\n");
+
+    // 5. Cleanup node & verify cgroup directory removed
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "stop", "-t", "1", "cg-node"])
+        .status()
+        .expect("stop")
+        .success());
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "rm", "cg-node"])
+        .status()
+        .expect("rm")
+        .success());
+    assert!(!cg_dir.exists(), "cgroup dir should be removed after rm");
+
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "image", "rm", "alpine:p4"])
+        .status()
+        .expect("image rm")
+        .success());
+
+    let _ = fs::remove_dir_all(&test_dir);
+}
