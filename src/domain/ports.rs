@@ -2,11 +2,41 @@
 //!
 //! Only traits required by the active phase are defined here (YAGNI).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::domain::error::DomainResult;
+
+/// Default container configuration embedded in an image manifest (Spec 0003).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageConfig {
+    pub cmd: Vec<String>,
+    pub env: Vec<String>,
+    pub workdir: String,
+}
+
+impl Default for ImageConfig {
+    fn default() -> Self {
+        Self {
+            cmd: vec!["/bin/sh".into()],
+            env: vec!["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into()],
+            workdir: "/".into(),
+        }
+    }
+}
+
+/// Image manifest persisted under `<root>/images/manifests/<name>_<tag>.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageManifest {
+    pub schema_version: u32,
+    pub name: String,
+    pub tag: String,
+    pub created_at: String,
+    /// Ordered bottom-to-top (`index 0` is base layer).
+    pub layers: Vec<String>,
+    pub config: ImageConfig,
+}
 
 /// Bind mount specification (`host_source:container_target[:ro]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +62,10 @@ pub struct NodeRecord {
     pub name: String,
     pub hostname: String,
     pub rootfs: PathBuf,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub overlay_mounted: bool,
     pub command: Vec<String>,
     pub env: Vec<String>,
     pub workdir: PathBuf,
@@ -87,4 +121,22 @@ pub trait NodeStore: Send + Sync {
 /// Port for deterministic / pluggable node ID generation.
 pub trait IdGenerator: Send + Sync {
     fn next_id(&self) -> String;
+}
+
+/// Port for content-addressed image layer & manifest storage.
+pub trait ImageStore: Send + Sync {
+    fn import_tarball(&self, tarball: &Path) -> DomainResult<String>;
+    fn save_manifest(&self, manifest: ImageManifest) -> DomainResult<()>;
+    fn get_manifest(&self, name: &str, tag: &str) -> DomainResult<ImageManifest>;
+    fn list_manifests(&self) -> DomainResult<Vec<ImageManifest>>;
+    fn delete_manifest(&self, name: &str, tag: &str) -> DomainResult<ImageManifest>;
+    fn delete_layer(&self, digest: &str) -> DomainResult<()>;
+    fn layer_path(&self, digest: &str) -> PathBuf;
+}
+
+/// Port for per-node `overlayfs` mount/unmount lifecycle.
+pub trait OverlayOps: Send + Sync {
+    /// Mount `overlayfs` with `lower_dirs` (ordered bottom-to-top) and return the `merged` path.
+    fn mount_overlay(&self, node_id: &str, lower_dirs: &[PathBuf]) -> DomainResult<PathBuf>;
+    fn unmount_overlay(&self, node_id: &str) -> DomainResult<()>;
 }

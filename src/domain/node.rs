@@ -3,9 +3,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::domain::error::{DomainError, DomainResult};
+use crate::domain::image::parse_image_ref;
 use crate::domain::ports::{
-    BindMountSpec, ExecOutput, IdGenerator, NodeRecord, NodeStatus, NodeStore, RuntimeOps,
-    SpawnSpec,
+    BindMountSpec, ExecOutput, IdGenerator, ImageStore, NodeRecord, NodeStatus, NodeStore,
+    OverlayOps, RuntimeOps, SpawnSpec,
 };
 
 const SIGTERM: i32 = 15;
@@ -18,6 +19,7 @@ pub struct CreateNodeSpec {
     pub name: String,
     pub hostname: Option<String>,
     pub rootfs: PathBuf,
+    pub image: Option<String>,
     pub command: Vec<String>,
     pub env: Vec<String>,
     pub workdir: Option<PathBuf>,
@@ -29,6 +31,7 @@ pub struct NodeManager<R, S, I> {
     runtime: Arc<R>,
     store: Arc<S>,
     id_gen: Arc<I>,
+    image_overlay: Option<(Arc<dyn ImageStore>, Arc<dyn OverlayOps>)>,
 }
 
 impl<R, S, I> NodeManager<R, S, I>
@@ -42,7 +45,17 @@ where
             runtime,
             store,
             id_gen,
+            image_overlay: None,
         }
+    }
+
+    pub fn with_image_overlay(
+        mut self,
+        image_store: Arc<dyn ImageStore>,
+        overlay_ops: Arc<dyn OverlayOps>,
+    ) -> Self {
+        self.image_overlay = Some((image_store, overlay_ops));
+        self
     }
 
     pub fn create_node(&self, spec: CreateNodeSpec) -> DomainResult<NodeRecord> {
@@ -56,9 +69,14 @@ where
             _ => spec.name.clone(),
         };
 
-        if spec.rootfs.as_os_str().is_empty() {
+        let image_ref = match spec.image {
+            Some(ref raw) if !raw.is_empty() => Some(parse_image_ref(raw)?),
+            _ => None,
+        };
+
+        if image_ref.is_none() && spec.rootfs.as_os_str().is_empty() {
             return Err(DomainError::InvalidConfig(
-                "rootfs path must not be empty".into(),
+                "either image or rootfs path must be provided".into(),
             ));
         }
 
@@ -82,11 +100,30 @@ where
             validate_container_path(&mount.target, "bind mount target")?;
         }
 
+        let node_id = self.id_gen.next_id();
+        let (rootfs, image_canonical, overlay_mounted) = if let Some(img_ref) = image_ref {
+            let (img_store, overlay_ops) = self.image_overlay.as_ref().ok_or_else(|| {
+                DomainError::System("image/overlay support is not configured".into())
+            })?;
+            let manifest = img_store.get_manifest(&img_ref.name, &img_ref.tag)?;
+            let lower_dirs: Vec<PathBuf> = manifest
+                .layers
+                .iter()
+                .map(|digest| img_store.layer_path(digest))
+                .collect();
+            let merged = overlay_ops.mount_overlay(&node_id, &lower_dirs)?;
+            (merged, Some(img_ref.canonical()), true)
+        } else {
+            (spec.rootfs, None, false)
+        };
+
         let record = NodeRecord {
-            node_id: self.id_gen.next_id(),
+            node_id: node_id.clone(),
             name: spec.name,
             hostname,
-            rootfs: spec.rootfs,
+            rootfs,
+            image: image_canonical,
+            overlay_mounted,
             command: spec.command,
             env: spec.env,
             workdir,
@@ -96,7 +133,14 @@ where
             exit_code: None,
         };
 
-        self.store.insert(record.clone())?;
+        if let Err(err) = self.store.insert(record.clone()) {
+            if overlay_mounted {
+                if let Some((_, overlay_ops)) = &self.image_overlay {
+                    let _ = overlay_ops.unmount_overlay(&node_id);
+                }
+            }
+            return Err(err);
+        }
         Ok(record)
     }
 
@@ -176,6 +220,12 @@ where
                 )));
             }
             self.stop_node(&node.node_id, 5)?;
+        }
+
+        if node.overlay_mounted {
+            if let Some((_, overlay_ops)) = &self.image_overlay {
+                overlay_ops.unmount_overlay(&node.node_id)?;
+            }
         }
 
         self.store.remove(&node.node_id)?;
@@ -506,6 +556,7 @@ mod tests {
             name: name.into(),
             hostname: None,
             rootfs: PathBuf::from("/tmp/rootfs"),
+            image: None,
             command: vec!["/bin/sh".into()],
             env: vec!["FOO=bar".into()],
             workdir: None,
@@ -673,5 +724,50 @@ mod tests {
             mgr.inspect_node("ephemeral"),
             Err(DomainError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn image_backed_node_mounts_and_unmounts_overlay_with_rollback() {
+        use crate::domain::image::test_support::{FakeOverlayOps, InMemoryImageStore};
+        use crate::domain::ports::{ImageConfig, ImageManifest, ImageStore};
+
+        let img_store = Arc::new(InMemoryImageStore::with_digest("sha256:abcd"));
+        img_store
+            .save_manifest(ImageManifest {
+                schema_version: 1,
+                name: "alpine".into(),
+                tag: "3.24".into(),
+                created_at: "0".into(),
+                layers: vec!["sha256:abcd".into()],
+                config: ImageConfig::default(),
+            })
+            .unwrap();
+        let overlay = Arc::new(FakeOverlayOps::default());
+        let (mgr, _) = make_manager();
+        let mgr = mgr.with_image_overlay(img_store, overlay.clone());
+
+        let mut spec = valid_spec("ovl-node");
+        spec.rootfs = PathBuf::new();
+        spec.image = Some("alpine:3.24".into());
+
+        let created = mgr.create_node(spec.clone()).unwrap();
+        assert!(created.overlay_mounted);
+        assert_eq!(created.image.as_deref(), Some("alpine:3.24"));
+        assert!(overlay
+            .mounted
+            .lock()
+            .unwrap()
+            .contains_key(&created.node_id));
+
+        // Duplicate name triggers rollback unmount of the second overlay
+        assert!(matches!(
+            mgr.create_node(spec),
+            Err(DomainError::AlreadyExists(_))
+        ));
+        assert_eq!(overlay.mounted.lock().unwrap().len(), 1);
+
+        // Removing the node unmounts overlay
+        mgr.remove_node("ovl-node", false).unwrap();
+        assert!(overlay.mounted.lock().unwrap().is_empty());
     }
 }

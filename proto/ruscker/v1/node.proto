@@ -34,6 +34,7 @@ message CreateNodeRequest {
   repeated string env = 5;
   string workdir = 6;
   repeated BindMount mounts = 7;
+  string image = 8;
 }
 
 message CreateNodeResponse {

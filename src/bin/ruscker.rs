@@ -7,11 +7,12 @@ use tokio::net::UnixStream;
 use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
-use ruscker::cli::{parse_bind_mount, Cli, Commands};
+use ruscker::cli::{parse_bind_mount, Cli, Commands, ImageCommands};
+use ruscker::proto::v1::image_service_client::ImageServiceClient;
 use ruscker::proto::v1::node_service_client::NodeServiceClient;
 use ruscker::proto::v1::{
-    CreateNodeRequest, ExecRequest, ListNodesRequest, NodeStatus, RemoveNodeRequest,
-    StartNodeRequest, StopNodeRequest,
+    CreateNodeRequest, ExecRequest, ImportImageRequest, ListImagesRequest, ListNodesRequest,
+    NodeStatus, RemoveImageRequest, RemoveNodeRequest, StartNodeRequest, StopNodeRequest,
 };
 
 #[tokio::main]
@@ -27,7 +28,7 @@ async fn main() {
     std::process::exit(exit_code);
 }
 
-async fn connect(endpoint: &str) -> Result<NodeServiceClient<Channel>, Box<dyn std::error::Error>> {
+async fn connect_channel(endpoint: &str) -> Result<Channel, Box<dyn std::error::Error>> {
     if let Some(socket_path) = endpoint.strip_prefix("unix://") {
         let path = PathBuf::from(socket_path);
         let channel = Endpoint::try_from("http://[::]:50051")?
@@ -39,17 +40,20 @@ async fn connect(endpoint: &str) -> Result<NodeServiceClient<Channel>, Box<dyn s
                 }
             }))
             .await?;
-        Ok(NodeServiceClient::new(channel))
+        Ok(channel)
     } else {
-        Ok(NodeServiceClient::connect(endpoint.to_string()).await?)
+        Ok(Endpoint::from_shared(endpoint.to_string())?
+            .connect()
+            .await?)
     }
 }
 
 async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
-    let mut client = connect(&cli.endpoint).await?;
+    let channel = connect_channel(&cli.endpoint).await?;
 
     match cli.command {
         Commands::Run(args) => {
+            let mut client = NodeServiceClient::new(channel);
             let mounts = args
                 .mounts
                 .iter()
@@ -67,7 +71,11 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                 .create_node(CreateNodeRequest {
                     name,
                     hostname: args.hostname.unwrap_or_default(),
-                    rootfs: args.rootfs.to_string_lossy().into_owned(),
+                    rootfs: args
+                        .rootfs
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    image: args.image.unwrap_or_default(),
                     command: args.command,
                     env: args.env,
                     workdir: args.workdir.unwrap_or_default(),
@@ -87,6 +95,7 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
             Ok(0)
         }
         Commands::Ps(args) => {
+            let mut client = NodeServiceClient::new(channel);
             let res = client
                 .list_nodes(ListNodesRequest {
                     include_stopped: args.all,
@@ -114,6 +123,7 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
             Ok(0)
         }
         Commands::Exec(args) => {
+            let mut client = NodeServiceClient::new(channel);
             let res = client
                 .exec(ExecRequest {
                     node_id: args.node,
@@ -129,6 +139,7 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
             Ok(res.exit_code)
         }
         Commands::Stop(args) => {
+            let mut client = NodeServiceClient::new(channel);
             let res = client
                 .stop_node(StopNodeRequest {
                     node_id: args.node,
@@ -140,6 +151,7 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
             Ok(0)
         }
         Commands::Rm(args) => {
+            let mut client = NodeServiceClient::new(channel);
             let res = client
                 .remove_node(RemoveNodeRequest {
                     node_id: args.node,
@@ -150,5 +162,54 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
             println!("{}", res.node_id);
             Ok(0)
         }
+        Commands::Image(img) => {
+            let mut client = ImageServiceClient::new(channel);
+            match img.command {
+                ImageCommands::Import { tarball, reference } => {
+                    let abs = fs_canonical_or_raw(&tarball);
+                    let res = client
+                        .import_image(ImportImageRequest {
+                            tarball_path: abs.to_string_lossy().into_owned(),
+                            reference,
+                        })
+                        .await?
+                        .into_inner();
+                    if let Some(info) = res.image {
+                        println!(
+                            "{}:{} ({} layer(s))",
+                            info.name,
+                            info.tag,
+                            info.layers.len()
+                        );
+                    }
+                    Ok(0)
+                }
+                ImageCommands::Ls => {
+                    let res = client.list_images(ListImagesRequest {}).await?.into_inner();
+                    println!("{:<20} {:<12} {:<8}", "NAME", "TAG", "LAYERS");
+                    for info in res.images {
+                        println!(
+                            "{:<20} {:<12} {:<8}",
+                            info.name,
+                            info.tag,
+                            info.layers.len()
+                        );
+                    }
+                    Ok(0)
+                }
+                ImageCommands::Rm { force, reference } => {
+                    let res = client
+                        .remove_image(RemoveImageRequest { reference, force })
+                        .await?
+                        .into_inner();
+                    println!("{}", res.reference);
+                    Ok(0)
+                }
+            }
+        }
     }
+}
+
+fn fs_canonical_or_raw(path: &std::path::Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }

@@ -162,6 +162,8 @@ mod tests {
             name: name.into(),
             hostname: name.into(),
             rootfs: PathBuf::from("/tmp/rootfs"),
+            image: None,
+            overlay_mounted: false,
             command: vec!["/bin/sh".into()],
             env: vec![],
             workdir: PathBuf::from("/"),
