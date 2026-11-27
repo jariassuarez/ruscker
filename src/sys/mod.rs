@@ -11,4 +11,5 @@ pub mod network;
 pub mod overlay;
 pub mod rootfs;
 pub mod runtime;
+pub mod security;
 pub mod store;
