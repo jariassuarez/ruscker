@@ -13,12 +13,14 @@ use nix::sys::wait::{waitpid, WaitStatus};
 use nix::unistd::{chdir, dup2, fork, pipe, sethostname, ForkResult};
 
 use ruscker::domain::ports::SpawnSpec;
+use ruscker::domain::security::SecurityProfile;
 use ruscker::sys::builder::BuildRunSpec;
 use ruscker::sys::network::{
     configure_current_netns, delete_current_netns_link, NetConfigSpec, NetDelSpec,
 };
 use ruscker::sys::rootfs::setup_rootfs;
 use ruscker::sys::runtime::ExecSpec;
+use ruscker::sys::security::apply_security_profile;
 
 const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
@@ -140,6 +142,7 @@ fn init_child_and_exec(spec: &SpawnSpec) -> Result<(), String> {
         let _ = dup2(null_fd, 2);
     }
 
+    apply_security_profile(&SecurityProfile::default()).map_err(|e| e.to_string())?;
     exec_command(&spec.command, &spec.env)
 }
 
@@ -174,6 +177,7 @@ fn run_exec() -> Result<(), String> {
             if !spec.workdir.is_empty() {
                 chdir(spec.workdir.as_str()).map_err(|e| format!("chdir exec workdir: {e}"))?;
             }
+            apply_security_profile(&SecurityProfile::default()).map_err(|e| e.to_string())?;
             if let Err(err) = exec_command(&spec.command, &spec.env) {
                 eprintln!("exec failed: {err}");
                 std::process::exit(127);
