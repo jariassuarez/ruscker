@@ -2,7 +2,7 @@
 
 **ruscker** is a minimal, spec-driven Docker-like container runtime designed in Rust on top of Linux kernel primitives (namespaces, `pivot_root`, `overlayfs`, bridge & point-to-point `veth` networking, and `cgroups v2`), split into a privileged **gRPC daemon (`rusckerd`)** and an unprivileged **CLI client (`ruscker`)**.
 
-> **Status:** Specification & architecture phase. No runtime code has been implemented yet.
+> **Status:** Phases 0–6 implemented on `develop` (gRPC daemon & CLI, namespaces + `pivot_root`, content-addressed images + `overlayfs`, bridge & direct P2P `veth` networking via `rtnetlink`, `cgroups v2` + log/exec streaming, `Rusckerfile` builder, and capability/`NO_NEW_PRIVS`/`seccomp` hardening).
 
 ## Documentation Index
 

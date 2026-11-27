@@ -769,3 +769,133 @@ CMD [\"/bin/sh\", \"-c\", \"cat /app/greeting.txt /app/layer.txt && echo $BUILD_
 
     let _ = fs::remove_dir_all(&test_dir);
 }
+
+#[test]
+#[ignore = "requires root: sudo -E cargo test --test integration -- --ignored"]
+fn phase6_security_hardening_no_new_privs_caps_seccomp() {
+    let tarball = find_alpine_tarball();
+    let test_dir = std::env::temp_dir().join(format!("ruscker-p6-{}", std::process::id()));
+    let state_root = test_dir.join("state");
+    let socket = test_dir.join("rusckerd.sock");
+
+    let _ = fs::remove_dir_all(&test_dir);
+    fs::create_dir_all(&state_root).expect("create state dir");
+
+    let daemon_bin = PathBuf::from(env!("CARGO_BIN_EXE_rusckerd"));
+    let cli_bin = PathBuf::from(env!("CARGO_BIN_EXE_ruscker"));
+    let init_bin = PathBuf::from(env!("CARGO_BIN_EXE_ruscker-init"));
+
+    let _daemon = ChildGuard(
+        Command::new(&daemon_bin)
+            .env("RUSCKER_INIT_BIN", &init_bin)
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--root")
+            .arg(&state_root)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("spawn rusckerd"),
+    );
+
+    wait_for_socket(&socket, Duration::from_secs(5));
+    let endpoint = format!("unix://{}", socket.display());
+
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "image", "import"])
+        .arg(&tarball)
+        .arg("alpine:sec")
+        .status()
+        .expect("image import")
+        .success());
+
+    assert!(Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "run",
+            "--name",
+            "sec-node",
+            "--image",
+            "alpine:sec",
+            "/bin/sleep",
+            "60",
+        ])
+        .status()
+        .expect("run sec-node")
+        .success());
+
+    // 1. Verify NoNewPrivs: 1 and Seccomp: 2 (filter mode) in /proc/self/status
+    let status_out = Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "exec",
+            "sec-node",
+            "/bin/cat",
+            "/proc/self/status",
+        ])
+        .output()
+        .expect("exec cat /proc/self/status");
+    assert!(status_out.status.success());
+    let status_txt = String::from_utf8_lossy(&status_out.stdout);
+    assert!(
+        status_txt.contains("NoNewPrivs:\t1"),
+        "expected NoNewPrivs=1, got:\n{status_txt}"
+    );
+    assert!(
+        status_txt.contains("Seccomp:\t2"),
+        "expected Seccomp=2, got:\n{status_txt}"
+    );
+
+    // 2. Verify CAP_SYS_ADMIN (bit 21) is dropped in CapEff
+    let cap_eff_hex = status_txt
+        .lines()
+        .find_map(|l| l.strip_prefix("CapEff:\t"))
+        .expect("CapEff line present")
+        .trim();
+    let cap_eff = u64::from_str_radix(cap_eff_hex, 16).expect("parse CapEff hex");
+    assert_eq!(
+        cap_eff & (1u64 << 21),
+        0,
+        "CAP_SYS_ADMIN must be dropped (CapEff={cap_eff_hex})"
+    );
+
+    // 3. Verify mount syscall is blocked inside container
+    let mount_out = Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "exec",
+            "sec-node",
+            "/bin/mount",
+            "-t",
+            "tmpfs",
+            "tmpfs",
+            "/tmp",
+        ])
+        .output()
+        .expect("exec mount");
+    assert!(
+        !mount_out.status.success(),
+        "mount inside hardened container must be denied"
+    );
+
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "stop", "-t", "1", "sec-node"])
+        .status()
+        .expect("stop")
+        .success());
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "rm", "sec-node"])
+        .status()
+        .expect("rm")
+        .success());
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "image", "rm", "alpine:sec"])
+        .status()
+        .expect("image rm")
+        .success());
+
+    let _ = fs::remove_dir_all(&test_dir);
+}
