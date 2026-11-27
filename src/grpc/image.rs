@@ -1,6 +1,8 @@
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 
+use futures_util::Stream;
 use tonic::{Request, Response, Status};
 
 use crate::domain::image::ImageManager;
@@ -8,8 +10,8 @@ use crate::domain::ports::{ImageManifest, ImageStore, NodeStore};
 use crate::grpc::map_domain_error;
 use crate::proto::v1::image_service_server::ImageService;
 use crate::proto::v1::{
-    ImageSummary, ImportImageRequest, ImportImageResponse, ListImagesRequest, ListImagesResponse,
-    RemoveImageRequest, RemoveImageResponse,
+    BuildImageRequest, BuildProgress, ImageSummary, ImportImageRequest, ImportImageResponse,
+    ListImagesRequest, ListImagesResponse, RemoveImageRequest, RemoveImageResponse,
 };
 
 pub struct ImageGrpcService<IS, NS> {
@@ -28,6 +30,9 @@ where
     IS: ImageStore + 'static,
     NS: NodeStore + 'static,
 {
+    type BuildImageStream =
+        Pin<Box<dyn Stream<Item = Result<BuildProgress, Status>> + Send + 'static>>;
+
     async fn import_image(
         &self,
         request: Request<ImportImageRequest>,
@@ -74,6 +79,13 @@ where
                 .map_err(map_domain_error)?;
 
         Ok(Response::new(RemoveImageResponse { reference }))
+    }
+
+    async fn build_image(
+        &self,
+        _request: Request<BuildImageRequest>,
+    ) -> Result<Response<Self::BuildImageStream>, Status> {
+        Err(Status::unimplemented("build_image not yet implemented"))
     }
 }
 
