@@ -47,6 +47,28 @@ pub enum Commands {
     Net(NetArgs),
     /// Manage point-to-point veth and bridge links
     Link(LinkArgs),
+    /// Deploy or tear down a declarative YAML topology
+    Topo(TopoArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct TopoArgs {
+    #[command(subcommand)]
+    pub command: TopoCommands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TopoCommands {
+    /// Deploy all networks, nodes, and links defined in a YAML topology file
+    Up {
+        /// Path to topology YAML file
+        file: PathBuf,
+    },
+    /// Tear down all links, nodes, and networks defined in a YAML topology file
+    Down {
+        /// Path to topology YAML file
+        file: PathBuf,
+    },
 }
 
 #[derive(Debug, Args)]
