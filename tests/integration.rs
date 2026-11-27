@@ -649,3 +649,123 @@ fn phase4_cgroups_logs_and_exec_stream() {
 
     let _ = fs::remove_dir_all(&test_dir);
 }
+
+#[test]
+#[ignore = "requires root: sudo -E cargo test --test integration -- --ignored"]
+fn phase5_rusckerfile_build_and_run_default_cmd() {
+    let tarball = find_alpine_tarball();
+    let test_dir = std::env::temp_dir().join(format!("ruscker-p5-{}", std::process::id()));
+    let state_root = test_dir.join("state");
+    let ctx_dir = test_dir.join("ctx");
+    let socket = test_dir.join("rusckerd.sock");
+
+    let _ = fs::remove_dir_all(&test_dir);
+    fs::create_dir_all(&state_root).expect("create state dir");
+    fs::create_dir_all(&ctx_dir).expect("create context dir");
+
+    fs::write(ctx_dir.join("greeting.txt"), "hello-from-build\n").expect("write greeting");
+    fs::write(
+        ctx_dir.join("Rusckerfile"),
+        "\
+FROM alpine:base
+WORKDIR /app
+ENV BUILD_MARKER=ok
+COPY greeting.txt /app/greeting.txt
+RUN echo built-layer > /app/layer.txt
+CMD [\"/bin/sh\", \"-c\", \"cat /app/greeting.txt /app/layer.txt && echo $BUILD_MARKER && sleep 60\"]
+",
+    )
+    .expect("write Rusckerfile");
+
+    let daemon_bin = PathBuf::from(env!("CARGO_BIN_EXE_rusckerd"));
+    let cli_bin = PathBuf::from(env!("CARGO_BIN_EXE_ruscker"));
+    let init_bin = PathBuf::from(env!("CARGO_BIN_EXE_ruscker-init"));
+
+    let _daemon = ChildGuard(
+        Command::new(&daemon_bin)
+            .env("RUSCKER_INIT_BIN", &init_bin)
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--root")
+            .arg(&state_root)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("spawn rusckerd"),
+    );
+
+    wait_for_socket(&socket, Duration::from_secs(5));
+    let endpoint = format!("unix://{}", socket.display());
+
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "image", "import"])
+        .arg(&tarball)
+        .arg("alpine:base")
+        .status()
+        .expect("import base")
+        .success());
+
+    let build_out = Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "build", "-t", "custom:v1"])
+        .arg(&ctx_dir)
+        .output()
+        .expect("ruscker build");
+    assert!(
+        build_out.status.success(),
+        "ruscker build failed: {}",
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+
+    // Run without specifying CMD (inherits built CMD, WORKDIR, ENV)
+    let run_out = Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "run",
+            "--name",
+            "built-node",
+            "--image",
+            "custom:v1",
+        ])
+        .output()
+        .expect("run custom:v1");
+    assert!(
+        run_out.status.success(),
+        "run custom:v1 failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+
+    thread::sleep(Duration::from_millis(200));
+
+    let logs = Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "logs", "built-node"])
+        .output()
+        .expect("logs");
+    let log_str = String::from_utf8_lossy(&logs.stdout);
+    assert!(log_str.contains("hello-from-build"), "logs: {log_str}");
+    assert!(log_str.contains("built-layer"), "logs: {log_str}");
+    assert!(log_str.contains("ok"), "logs: {log_str}");
+
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "stop", "-t", "1", "built-node"])
+        .status()
+        .expect("stop")
+        .success());
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "rm", "built-node"])
+        .status()
+        .expect("rm")
+        .success());
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "image", "rm", "custom:v1"])
+        .status()
+        .expect("rm custom")
+        .success());
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "image", "rm", "alpine:base"])
+        .status()
+        .expect("rm base")
+        .success());
+
+    let _ = fs::remove_dir_all(&test_dir);
+}
