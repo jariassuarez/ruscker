@@ -217,11 +217,13 @@ where
             }
         }
         let hosts_txt = render_etc_hosts(&entries);
+        let resolv_txt = format!("nameserver {}\nsearch {}\n", network.gateway, network.name);
         for nid in network.leases.keys() {
             if let Ok(n) = self.nodes.get(nid) {
-                let hosts_path = n.rootfs.join("etc/hosts");
-                if hosts_path.parent().map(|p| p.is_dir()).unwrap_or(false) {
-                    let _ = std::fs::write(hosts_path, &hosts_txt);
+                let etc_dir = n.rootfs.join("etc");
+                if etc_dir.is_dir() {
+                    let _ = std::fs::write(etc_dir.join("hosts"), &hosts_txt);
+                    let _ = std::fs::write(etc_dir.join("resolv.conf"), &resolv_txt);
                 }
             }
         }
