@@ -34,6 +34,7 @@ sudo ./target/release/rusckerd \
 | `--tls-cert <PATH>` | *(disabled)* | Server TLS certificate PEM for TCP `--listen`. |
 | `--tls-key <PATH>` | *(disabled)* | Server TLS private key PEM for TCP `--listen`. |
 | `--tls-ca <PATH>` | *(disabled)* | Client CA certificate PEM to enforce mutual TLS (mTLS). |
+| `--metrics-listen <ADDR:PORT>` | *(disabled)* | Optional HTTP bind address serving Prometheus `/metrics` and `/healthz` (e.g. `127.0.0.1:9100`). |
 
 `rusckerd` automatically discovers `ruscker-init` in the same directory as its own executable (or override with `RUSCKER_INIT_BIN=/path/to/ruscker-init`). On startup, `rusckerd` reconciles persisted node state against live OS PIDs, marking dead nodes `Stopped` and cleaning residual cgroups.
 
@@ -66,7 +67,7 @@ ruscker image import ./alpine-minirootfs-3.24.4-x86_64.tar.gz alpine:3.24
 
 # Option 2: Pull from an OCI registry (Docker Hub default or custom host)
 ruscker image pull alpine:latest
-ruscker image pull ghcr.io/org/app:v1 --username user --password-stdin
+ruscker image pull ghcr.io/org/app:v1
 
 ruscker image ls
 ```
@@ -99,6 +100,13 @@ Supported `Rusckerfile` instructions:
 - `RUN <shell-command>` (runs `/bin/sh -c` in an isolated build namespace and commits the `overlayfs` `upperdir` diff)
 - `CMD ["exe", "arg1", ...]` (JSON array; inherited automatically by `ruscker run --image`)
 
+### Snapshotting a Node into an Image (`commit`)
+Capture a node's writable `overlayfs` `upperdir` diff into a new immutable SHA-256 layer and register a new local image:
+```bash
+ruscker commit worker-1 my-app:snapshot
+ruscker run --name worker-2 --image my-app:snapshot
+```
+
 ### Removing Images
 ```bash
 ruscker image rm my-app:v1
@@ -116,7 +124,8 @@ Unreferenced SHA-256 layers are automatically pruned when no remaining image man
 # Run from a local image (inherits image CMD, WORKDIR, and ENV if command is omitted)
 ruscker run --name web --image my-app:v1
 
-# Override command, hostname, env, workdir, bind mounts, and cgroups v2 limits
+# Override command, hostname, env, workdir, bind mounts / named volumes,
+# cgroups v2 limits, and per-node security options
 ruscker run \
   --name worker-1 \
   --hostname worker-1 \
@@ -124,13 +133,28 @@ ruscker run \
   -e ROLE=worker \
   -w /tmp \
   -v /host/data:/mnt/data:ro \
+  -v app-data:/var/data \
   --memory 128m \
   --cpus 0.5 \
   --pids-limit 64 \
+  --cap-drop NET_RAW \
   /bin/sh -c "echo started && sleep 300"
+
+# Need extra capabilities (e.g. for a router node) or unconfined seccomp:
+ruscker run --name router-1 --image alpine:3.24 --cap-add NET_ADMIN /bin/sleep 300
+ruscker run --name debug-1 --image alpine:3.24 --seccomp-unconfined /bin/sleep 300
 
 # Or run directly from an extracted rootfs directory (without overlayfs)
 ruscker run --name raw-node --rootfs /tmp/alpine-rootfs /bin/sleep 60
+```
+
+### Persistent Named Volumes (`volume`)
+Create host-managed persistent volumes stored under `<root>/volumes/<name>/data` and mount them into any node by name (`-v <name>:<target>[:ro]`):
+```bash
+ruscker volume create app-data
+ruscker volume ls
+ruscker run --name db --image alpine:3.24 -v app-data:/data /bin/sleep 300
+ruscker volume rm app-data      # Fails if referenced by an existing node (use -f to force)
 ```
 
 ### Listing, Logs, Exec, Stop & Remove
@@ -154,6 +178,14 @@ ruscker stop -t 5 worker-1 # SIGTERM, wait 5s, then SIGKILL
 ruscker rm worker-1        # Cleanup overlayfs, cgroup, and state
 ruscker rm -f worker-1     # Force stop + remove
 ```
+
+### Prometheus Metrics & Health Check
+When `rusckerd` is started with `--metrics-listen 127.0.0.1:9100`, it exposes two lightweight HTTP endpoints:
+```bash
+curl http://127.0.0.1:9100/healthz   # returns "ok" (HTTP 200)
+curl http://127.0.0.1:9100/metrics   # Prometheus 0.0.4 text format
+```
+Exported metrics include `ruscker_nodes_total{status=...}`, `ruscker_node_memory_bytes`, `ruscker_node_memory_limit_bytes`, `ruscker_node_cpu_usage_usec_total`, and `ruscker_node_pids_current`.
 
 ---
 

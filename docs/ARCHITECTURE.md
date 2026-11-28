@@ -221,6 +221,9 @@ All persistent state lives under `<root>` (default `/var/lib/ruscker`):
 │           └── stderr.log
 └── networks/
     └── <network_name>.json         # Bridge name, CIDR subnet, gateway IP, allocated IP leases
+└── volumes/
+    └── <volume_name>/
+        └── data/                   # Persistent named volume mountpoint
 ```
 
 ---
@@ -230,10 +233,11 @@ All persistent state lives under `<root>` (default `/var/lib/ruscker`):
 ```text
 proto/
 └── ruscker/v1/
-    ├── node.proto          # NodeService (Create, Start, Stop, Remove, List, Inspect, Exec, ExecStream, StreamLogs)
-    ├── image.proto         # ImageService (Import, List, Remove, BuildImage)
+    ├── node.proto          # NodeService (Create, Start, Stop, Remove, List, Inspect, Exec, ExecStream, StreamLogs, Batch*, GetNodeStats)
+    ├── image.proto         # ImageService (Import, Pull, List, Remove, BuildImage, CommitNode)
     ├── network.proto       # NetworkService (Create, List, Remove bridge networks)
-    └── link.proto          # LinkService (CreateLink, AttachBridge, DeleteLink, ListLinks)
+    ├── link.proto          # LinkService (CreateLink, AttachBridge, DeleteLink, ListLinks, UpdateLink, Batch*)
+    └── volume.proto        # VolumeService (CreateVolume, ListVolumes, RemoveVolume)
 
 src/
 ├── lib.rs                  # Library root exporting cli, domain, grpc, proto, sys

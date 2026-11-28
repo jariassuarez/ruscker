@@ -27,7 +27,7 @@ All services translate typed `DomainError` variants into standard gRPC status co
 
 | RPC | Streaming | Request → Response | Description |
 | :--- | :--- | :--- | :--- |
-| `CreateNode` | Unary | `CreateNodeRequest` → `CreateNodeResponse` | Validates config, mounts `overlayfs` (when `image` is set), inherits image defaults (`cmd`, `env`, `workdir`), persists `Created` state. |
+| `CreateNode` | Unary | `CreateNodeRequest` → `CreateNodeResponse` | Validates config, resolves named volumes in `mounts`, mounts `overlayfs` (when `image` is set), inherits image defaults (`cmd`, `env`, `workdir`), applies optional `security` (`cap_add`, `cap_drop`, `seccomp_unconfined`), and persists `Created` state. |
 | `StartNode` | Unary | `StartNodeRequest` → `StartNodeResponse` | Spawns isolated node via `ruscker-init`, applies `cgroups v2` limits, transitions to `Running` and returns `pid`. |
 | `StopNode` | Unary | `StopNodeRequest` → `StopNodeResponse` | Sends `SIGTERM`, waits `timeout_seconds` (default 10s), then `SIGKILL`; updates state to `Stopped`. |
 | `RemoveNode` | Unary | `RemoveNodeRequest` → `RemoveNodeResponse` | Stops node if `force=true`, removes cgroup, unmounts `overlayfs`, deletes state directory. |
@@ -55,7 +55,8 @@ All services translate typed `DomainError` variants into standard gRPC status co
 | `ListImages` | Unary | `ListImagesRequest` → `ListImagesResponse` | Lists all local image manifests (`name`, `tag`, `layers`, `created_at`). |
 | `RemoveImage` | Unary | `RemoveImageRequest` → `RemoveImageResponse` | Checks active node references (unless `force=true`), removes manifest, and prunes unreferenced SHA-256 layers. |
 | `BuildImage` | Server | `BuildImageRequest` → `stream BuildProgress` | Parses `Rusckerfile`, executes `FROM`/`WORKDIR`/`ENV`/`COPY`/`RUN`/`CMD` steps, streams step logs, and sends final `done=true` message with `ImageSummary`. |
-| `PullImage` | Server | `PullImageRequest` → `stream PullProgress` | Pulls an image from an OCI Distribution v2 registry (Docker Hub, GHCR, etc.), streaming layer download/extraction progress and finishing with `done=true` and `ImageSummary`. |
+| `PullImage` | Unary | `PullImageRequest` → `PullImageResponse` | Pulls an image from an OCI Distribution v2 registry (Docker Hub, GHCR, etc.), downloads/extracts layers into the content-addressed store, and returns `ImageSummary`. |
+| `CommitNode` | Unary | `CommitNodeRequest` → `CommitNodeResponse` | Snapshots a node's writable `overlayfs` `upperdir` into a new immutable SHA-256 layer and saves a new image manifest (`name:tag`). |
 
 ---
 
@@ -83,3 +84,13 @@ All services translate typed `DomainError` variants into standard gRPC status co
 
 ### `LinkKind` Enum
 `LINK_KIND_UNSPECIFIED (0)`, `LINK_KIND_P2P_VETH (1)`, `LINK_KIND_BRIDGE (2)`.
+
+---
+
+## 6. `VolumeService` (`proto/ruscker/v1/volume.proto`)
+
+| RPC | Streaming | Request → Response | Description |
+| :--- | :--- | :--- | :--- |
+| `CreateVolume` | Unary | `CreateVolumeRequest` → `CreateVolumeResponse` | Validates the volume name and creates a persistent host directory under `<root>/volumes/<name>/data`. |
+| `ListVolumes` | Unary | `ListVolumesRequest` → `ListVolumesResponse` | Lists all named volumes (`name`, `mountpoint`). |
+| `RemoveVolume` | Unary | `RemoveVolumeRequest` → `RemoveVolumeResponse` | Removes a named volume; fails with `FAILED_PRECONDITION` if referenced by an existing node unless `force=true`. |
