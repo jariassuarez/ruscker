@@ -29,12 +29,14 @@ Every container process (`spawn` and `exec`) passes through five kernel isolatio
    - Ambient capabilities cleared via `prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL)`.
    - **Retained minimal capability set (12):** `CAP_CHOWN`, `CAP_DAC_OVERRIDE`, `CAP_FOWNER`, `CAP_FSETID`, `CAP_KILL`, `CAP_SETGID`, `CAP_SETUID`, `CAP_SETPCAP`, `CAP_NET_BIND_SERVICE`, `CAP_NET_RAW`, `CAP_AUDIT_WRITE`, `CAP_SETFCAP`.
    - **Dropped dangerous capabilities (examples):** `CAP_SYS_ADMIN`, `CAP_NET_ADMIN`, `CAP_SYS_MODULE`, `CAP_SYS_PTRACE`, `CAP_SYS_BOOT`, `CAP_SYS_RAWIO`, `CAP_DAC_READ_SEARCH`, `CAP_BPF`, `CAP_PERFMON`.
-4. **`PR_SET_NO_NEW_PRIVS`:** Set irreversibly before `seccomp` and `execvp`, preventing privilege escalation via `setuid`/`setgid` binaries or file capabilities.
+   - **Per-node capability overrides (`--cap-add`, `--cap-drop`):** Operators can tailor capabilities per node via `SecurityOptions` (e.g., `--cap-drop ALL`, `--cap-drop NET_RAW`, or `--cap-add NET_ADMIN` for router nodes). `CAP_`-prefixed and bare names are normalized and validated against known Linux capabilities.
+4. **`PR_SET_NO_NEW_PRIVS`:** Set irreversibly before `seccomp` and `execvp`, preventing privilege escalation via `setuid`/`setgid` binaries or file capabilities (always enforced, even when `--seccomp-unconfined` is set).
 5. **Classic BPF `seccomp` Denylist (`SECCOMP_MODE_FILTER`):**
    - Verifies `seccomp_data.arch` matches the host architecture (`AUDIT_ARCH_X86_64` or `AUDIT_ARCH_AARCH64`); kills the process on mismatch.
    - Returns `SECCOMP_RET_ERRNO | EPERM` for high-risk host-affecting syscalls:
      `ptrace`, `mount`, `umount2`, `swapon`, `swapoff`, `reboot`, `init_module`, `finit_module`, `delete_module`, `kexec_load`, `bpf`.
    - Allows remaining syscalls (`SECCOMP_RET_ALLOW`).
+   - Operators may opt out per node with `--seccomp-unconfined` (`SecurityOptions.seccomp_unconfined = true`) when debugging or running specialized workloads.
 
 ---
 

@@ -16,8 +16,10 @@ This roadmap sequences `ruscker` into small, independently verifiable phases. Ev
 | **Phase 5** | `Rusckerfile` parser, `LinuxBuildOps`, streaming `ImageService.BuildImage`, default `CMD` inheritance | **Done** | #7 |
 | **Phase 6** | Capability dropping, `PR_SET_NO_NEW_PRIVS`, classic BPF `seccomp` denylist | **Done** | #8 |
 | **v0.2.0 Extensions** | `nftables` NAT & `-p` DNAT + `/etc/hosts`, OCI `image pull`, YAML `topo up\|down`, TCP TLS/mTLS, `tc netem` impairment, batch gRPC/CLI commands, startup reconciliation & systemd unit | **Done** | #12–#19 |
+| **v0.3.0 Extensions** | Parallel `BatchExec`, `stop-many`/`rm-many`, `topo status\|exec` + YAML `netem`, embedded bridge UDP DNS, live `cgroups v2` `stats` | **Done** | #22–#26 |
+| **v0.4.0 Extensions** | Prometheus `/metrics` & `/healthz` HTTP endpoint, `ruscker commit` snapshots (`CommitNode`), persistent named volumes (`VolumeService`), per-node `--cap-add` / `--cap-drop` / `--seccomp-unconfined` | **Done** | #28–#31 |
 
-> **Deferred Stretch Goals (not yet implemented):** Embedded DNS server on bridge gateway, rootless mode (`CLONE_NEWUSER` + `pasta`), and strict allowlist `seccomp` profile.
+> **Deferred Stretch Goals (not yet implemented):** Rootless mode (`CLONE_NEWUSER` + `pasta`) and strict allowlist `seccomp` profile.
 
 ## Phase Overview
 
