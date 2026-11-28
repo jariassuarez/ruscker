@@ -20,9 +20,10 @@ use ruscker::proto::v1::network_service_client::NetworkServiceClient;
 use ruscker::proto::v1::node_service_client::NodeServiceClient;
 use ruscker::proto::v1::{
     exec_stream_input, exec_stream_output, AttachBridgeRequest, BatchCommand,
-    BatchCreateLinksRequest, BatchCreateNodesRequest, BatchExecRequest, BuildImageRequest,
-    CreateLinkRequest, CreateNetworkRequest, CreateNodeRequest, DeleteLinkRequest, ExecRequest,
-    ExecStart, ExecStreamInput, ImportImageRequest, LinkImpairment, LinkKind, ListImagesRequest,
+    BatchCreateLinksRequest, BatchCreateNodesRequest, BatchDeleteLinksRequest, BatchExecRequest,
+    BatchRemoveNodesRequest, BatchStopNodesRequest, BuildImageRequest, CreateLinkRequest,
+    CreateNetworkRequest, CreateNodeRequest, DeleteLinkRequest, ExecRequest, ExecStart,
+    ExecStreamInput, ImportImageRequest, LinkImpairment, LinkKind, ListImagesRequest,
     ListLinksRequest, ListNetworksRequest, ListNodesRequest, NodeStatus, PullImageRequest,
     RemoveImageRequest, RemoveNetworkRequest, RemoveNodeRequest, ResourceLimits, StartNodeRequest,
     StopNodeRequest, StreamLogsRequest, UpdateLinkRequest,
@@ -372,6 +373,26 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
             println!("{}", res.node_id);
             Ok(0)
         }
+        Commands::StopMany(args) => {
+            let mut client = NodeServiceClient::new(channel);
+            let res = client
+                .batch_stop_nodes(BatchStopNodesRequest {
+                    node_ids: args.nodes,
+                    timeout_seconds: args.time,
+                })
+                .await?
+                .into_inner();
+            let mut failed = false;
+            for r in res.results {
+                if r.error.is_empty() {
+                    println!("stopped {}", r.node_id);
+                } else {
+                    eprintln!("{} -> ERROR: {}", r.node_id, r.error);
+                    failed = true;
+                }
+            }
+            Ok(if failed { 1 } else { 0 })
+        }
         Commands::Rm(args) => {
             let mut client = NodeServiceClient::new(channel);
             let res = client
@@ -383,6 +404,26 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                 .into_inner();
             println!("{}", res.node_id);
             Ok(0)
+        }
+        Commands::RmMany(args) => {
+            let mut client = NodeServiceClient::new(channel);
+            let res = client
+                .batch_remove_nodes(BatchRemoveNodesRequest {
+                    node_ids: args.nodes,
+                    force: args.force,
+                })
+                .await?
+                .into_inner();
+            let mut failed = false;
+            for r in res.results {
+                if r.error.is_empty() {
+                    println!("removed {}", r.node_id);
+                } else {
+                    eprintln!("{} -> ERROR: {}", r.node_id, r.error);
+                    failed = true;
+                }
+            }
+            Ok(if failed { 1 } else { 0 })
         }
         Commands::Image(img) => {
             let mut client = ImageServiceClient::new(channel);
@@ -646,6 +687,22 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                     println!("{}", res.link_id);
                     Ok(0)
                 }
+                LinkCommands::RmMany { link_ids } => {
+                    let res = client
+                        .batch_delete_links(BatchDeleteLinksRequest { link_ids })
+                        .await?
+                        .into_inner();
+                    let mut failed = false;
+                    for r in res.results {
+                        if r.error.is_empty() {
+                            println!("removed {}", r.link_id);
+                        } else {
+                            eprintln!("{} -> ERROR: {}", r.link_id, r.error);
+                            failed = true;
+                        }
+                    }
+                    Ok(if failed { 1 } else { 0 })
+                }
                 LinkCommands::Impair {
                     link_id,
                     delay_ms,
@@ -774,6 +831,29 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                         .into_inner();
                     if let Some(l) = res.link {
                         println!("link {} ({} <-> {})", l.link_id, link.a, link.b);
+                        if let Some(ref netem) = link.netem {
+                            if !netem.is_clear() {
+                                link_client
+                                    .update_link(UpdateLinkRequest {
+                                        link_id: l.link_id.clone(),
+                                        impairment: Some(LinkImpairment {
+                                            delay_ms: netem.delay_ms,
+                                            jitter_ms: netem.jitter_ms,
+                                            loss_percent: netem.loss_percent,
+                                            rate_kbit: netem.rate_kbit,
+                                        }),
+                                    })
+                                    .await?;
+                                println!(
+                                    "  impaired {} (delay={}ms, jitter={}ms, loss={}%, rate={}kbit)",
+                                    l.link_id,
+                                    netem.delay_ms,
+                                    netem.jitter_ms,
+                                    netem.loss_percent,
+                                    netem.rate_kbit
+                                );
+                            }
+                        }
                     }
                 }
 
@@ -820,6 +900,121 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
 
                 println!("Topology '{}' is down.", spec.name);
                 Ok(0)
+            }
+            TopoCommands::Status { file } => {
+                let yaml = std::fs::read_to_string(&file)?;
+                let spec = parse_topology_yaml(&yaml)?;
+                let mut node_client = NodeServiceClient::new(channel.clone());
+                let mut link_client = LinkServiceClient::new(channel);
+
+                let all_nodes = node_client
+                    .list_nodes(ListNodesRequest {
+                        include_stopped: true,
+                    })
+                    .await?
+                    .into_inner()
+                    .nodes;
+
+                println!("Topology: {}", spec.name);
+                println!(
+                    "{:<18} {:<14} {:<10} {:<8}",
+                    "NODE", "NODE ID", "STATUS", "PID"
+                );
+                for node_name in spec.nodes.keys() {
+                    if let Some(n) = all_nodes.iter().find(|n| &n.name == node_name) {
+                        let status = match NodeStatus::try_from(n.status) {
+                            Ok(NodeStatus::Created) => "Created",
+                            Ok(NodeStatus::Running) => "Running",
+                            Ok(NodeStatus::Stopped) => "Stopped",
+                            Ok(NodeStatus::Failed) => "Failed",
+                            _ => "Unknown",
+                        };
+                        println!(
+                            "{:<18} {:<14} {:<10} {:<8}",
+                            node_name, n.node_id, status, n.pid
+                        );
+                    } else {
+                        println!("{:<18} {:<14} {:<10} {:<8}", node_name, "-", "Absent", 0);
+                    }
+                }
+
+                let links = link_client
+                    .list_links(ListLinksRequest {
+                        node_id: String::new(),
+                    })
+                    .await?
+                    .into_inner()
+                    .links;
+                let topo_links: Vec<_> = links
+                    .into_iter()
+                    .filter(|l| {
+                        spec.nodes.contains_key(&l.node_a) || spec.nodes.contains_key(&l.node_b)
+                    })
+                    .collect();
+                if !topo_links.is_empty() {
+                    println!(
+                        "\n{:<14} {:<8} {:<24} {:<24}",
+                        "LINK ID", "KIND", "END A", "END B"
+                    );
+                    for l in topo_links {
+                        let kind = match LinkKind::try_from(l.kind) {
+                            Ok(LinkKind::P2pVeth) => "p2p",
+                            Ok(LinkKind::Bridge) => "bridge",
+                            _ => "unknown",
+                        };
+                        let end_a = format!("{}:{} ({})", l.node_a, l.if_a, l.ip_a);
+                        let end_b = if kind == "bridge" {
+                            l.network_name
+                        } else {
+                            format!("{}:{} ({})", l.node_b, l.if_b, l.ip_b)
+                        };
+                        println!("{:<14} {:<8} {:<24} {:<24}", l.link_id, kind, end_a, end_b);
+                    }
+                }
+                Ok(0)
+            }
+            TopoCommands::Exec {
+                file,
+                commands,
+                env,
+                workdir,
+            } => {
+                let yaml = std::fs::read_to_string(&file)?;
+                let spec = parse_topology_yaml(&yaml)?;
+                let mut client = NodeServiceClient::new(channel);
+                let node_ids: Vec<String> = spec.nodes.keys().cloned().collect();
+                let batch_cmds = commands
+                    .into_iter()
+                    .map(|cmd| BatchCommand {
+                        args: vec!["/bin/sh".into(), "-c".into(), cmd],
+                    })
+                    .collect();
+                let res = client
+                    .batch_exec(BatchExecRequest {
+                        node_ids,
+                        commands: batch_cmds,
+                        env,
+                        workdir: workdir.unwrap_or_default(),
+                    })
+                    .await?
+                    .into_inner();
+
+                let mut worst_code = 0;
+                for r in res.results {
+                    let display_cmd = r.command.last().cloned().unwrap_or_default();
+                    println!("==> [{}] $ {}", r.node_id, display_cmd);
+                    if !r.error.is_empty() {
+                        eprintln!("ERROR: {}", r.error);
+                        worst_code = 125;
+                    } else {
+                        io::stdout().write_all(&r.stdout)?;
+                        io::stderr().write_all(&r.stderr)?;
+                        if r.exit_code != 0 && worst_code == 0 {
+                            worst_code = r.exit_code;
+                        }
+                    }
+                }
+                Ok(worst_code)
             }
         },
     }

@@ -55,8 +55,12 @@ pub enum Commands {
     ExecMany(ExecManyArgs),
     /// Stop a running node
     Stop(StopArgs),
+    /// Stop one or many running nodes in a single batch gRPC call
+    StopMany(StopManyArgs),
     /// Remove a node
     Rm(RmArgs),
+    /// Remove one or many nodes in a single batch gRPC call
+    RmMany(RmManyArgs),
     /// Stream stdout/stderr logs from a node
     Logs(LogsArgs),
     /// Manage local container images
@@ -88,6 +92,25 @@ pub enum TopoCommands {
     Down {
         /// Path to topology YAML file
         file: PathBuf,
+    },
+    /// Show status of all nodes and links defined in a YAML topology file
+    Status {
+        /// Path to topology YAML file
+        file: PathBuf,
+    },
+    /// Execute one or many commands across all nodes defined in a YAML topology file
+    Exec {
+        /// Path to topology YAML file
+        file: PathBuf,
+        /// Shell commands to run on every node in the topology
+        #[arg(long = "cmd", required = true)]
+        commands: Vec<String>,
+        /// Environment variables (KEY=VALUE)
+        #[arg(short = 'e', long = "env")]
+        env: Vec<String>,
+        /// Working directory inside each node
+        #[arg(short = 'w', long = "workdir")]
+        workdir: Option<String>,
     },
 }
 
@@ -189,6 +212,12 @@ pub enum LinkCommands {
     Rm {
         /// Link ID
         link_id: String,
+    },
+    /// Delete one or many links in a single batch gRPC call
+    RmMany {
+        /// Link IDs (comma-separated or repeated: --ids l1,l2)
+        #[arg(long = "ids", value_delimiter = ',', required = true)]
+        link_ids: Vec<String>,
     },
     /// Apply or clear tc netem impairment (delay, jitter, loss, rate) on a link
     Impair {
@@ -397,6 +426,28 @@ pub struct StopArgs {
 
     /// Node ID or name
     pub node: String,
+}
+
+#[derive(Debug, Args)]
+pub struct StopManyArgs {
+    /// Target node names or IDs (comma-separated or repeated: --nodes r1,r2)
+    #[arg(long = "nodes", value_delimiter = ',', required = true)]
+    pub nodes: Vec<String>,
+
+    /// Grace period in seconds before SIGKILL
+    #[arg(short = 't', long = "time", default_value_t = 10)]
+    pub time: u32,
+}
+
+#[derive(Debug, Args)]
+pub struct RmManyArgs {
+    /// Target node names or IDs (comma-separated or repeated: --nodes r1,r2)
+    #[arg(long = "nodes", value_delimiter = ',', required = true)]
+    pub nodes: Vec<String>,
+
+    /// Force stop running nodes before removal
+    #[arg(short = 'f', long = "force", default_value_t = false)]
+    pub force: bool,
 }
 
 #[derive(Debug, Args)]
