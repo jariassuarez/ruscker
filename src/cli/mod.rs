@@ -77,6 +77,33 @@ pub enum Commands {
     Link(LinkArgs),
     /// Deploy or tear down a declarative YAML topology
     Topo(TopoArgs),
+    /// Manage persistent named volumes
+    Volume(VolumeArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct VolumeArgs {
+    #[command(subcommand)]
+    pub command: VolumeCommands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum VolumeCommands {
+    /// Create a named volume
+    Create {
+        /// Volume name
+        name: String,
+    },
+    /// List named volumes
+    Ls,
+    /// Remove a named volume
+    Rm {
+        /// Force removal even if referenced by a node
+        #[arg(short = 'f', long = "force", default_value_t = false)]
+        force: bool,
+        /// Volume name
+        name: String,
+    },
 }
 
 #[derive(Debug, Args)]

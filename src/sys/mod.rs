@@ -17,3 +17,4 @@ pub mod rootfs;
 pub mod runtime;
 pub mod security;
 pub mod store;
+pub mod volume_store;

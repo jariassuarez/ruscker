@@ -13,3 +13,4 @@ pub mod oci;
 pub mod ports;
 pub mod security;
 pub mod topology;
+pub mod volume;
