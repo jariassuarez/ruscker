@@ -1533,3 +1533,105 @@ fn v020_tcp_mtls_grpc_handshake() {
 
     let _ = fs::remove_dir_all(&test_dir);
 }
+
+#[test]
+#[ignore = "requires root: sudo -E cargo test --test integration -- --ignored"]
+fn v030_stats_and_batch_teardown() {
+    let tarball = find_alpine_tarball();
+    let test_dir = std::env::temp_dir().join(format!("ruscker-v030-{}", std::process::id()));
+    let state_root = test_dir.join("state");
+    let socket = test_dir.join("rusckerd.sock");
+
+    let _ = fs::remove_dir_all(&test_dir);
+    fs::create_dir_all(&state_root).expect("create state dir");
+
+    let daemon_bin = PathBuf::from(env!("CARGO_BIN_EXE_rusckerd"));
+    let cli_bin = PathBuf::from(env!("CARGO_BIN_EXE_ruscker"));
+    let init_bin = PathBuf::from(env!("CARGO_BIN_EXE_ruscker-init"));
+
+    let _daemon = ChildGuard(
+        Command::new(&daemon_bin)
+            .env("RUSCKER_INIT_BIN", &init_bin)
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--root")
+            .arg(&state_root)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("spawn rusckerd"),
+    );
+
+    wait_for_socket(&socket, Duration::from_secs(5));
+    let endpoint = format!("unix://{}", socket.display());
+
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "image", "import"])
+        .arg(&tarball)
+        .arg("alpine:v030")
+        .status()
+        .expect("image import")
+        .success());
+
+    assert!(Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "create-many",
+            "--names",
+            "s1,s2",
+            "--image",
+            "alpine:v030",
+            "--memory",
+            "64m",
+            "--pids-limit",
+            "16",
+            "/bin/sleep",
+            "60",
+        ])
+        .status()
+        .expect("create-many")
+        .success());
+
+    let stats = Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "stats"])
+        .output()
+        .expect("ruscker stats");
+    assert!(
+        stats.status.success(),
+        "stats failed: {}",
+        String::from_utf8_lossy(&stats.stderr)
+    );
+    let stats_out = String::from_utf8_lossy(&stats.stdout);
+    assert!(
+        stats_out.contains("s1") && stats_out.contains("s2"),
+        "{stats_out}"
+    );
+    assert!(stats_out.contains("64.0MiB"), "{stats_out}");
+
+    assert!(Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "stop-many",
+            "--nodes",
+            "s1,s2",
+            "-t",
+            "1"
+        ])
+        .status()
+        .expect("stop-many")
+        .success());
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "rm-many", "--nodes", "s1,s2"])
+        .status()
+        .expect("rm-many")
+        .success());
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "image", "rm", "alpine:v030"])
+        .status()
+        .expect("image rm")
+        .success());
+
+    let _ = fs::remove_dir_all(&test_dir);
+}
