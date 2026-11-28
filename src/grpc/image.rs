@@ -7,17 +7,19 @@ use tonic::{Request, Response, Status};
 
 use crate::domain::builder::ImageBuilder;
 use crate::domain::image::ImageManager;
-use crate::domain::ports::{BuildOps, ImageManifest, ImageStore, NodeStore};
+use crate::domain::ports::{BuildOps, ImageManifest, ImageStore, NodeStore, RegistryOps};
 use crate::grpc::map_domain_error;
 use crate::proto::v1::image_service_server::ImageService;
 use crate::proto::v1::{
     BuildImageRequest, BuildProgress, ImageSummary, ImportImageRequest, ImportImageResponse,
-    ListImagesRequest, ListImagesResponse, RemoveImageRequest, RemoveImageResponse,
+    ListImagesRequest, ListImagesResponse, PullImageRequest, PullImageResponse, RemoveImageRequest,
+    RemoveImageResponse,
 };
 
 pub struct ImageGrpcService<IS, NS> {
     manager: Arc<ImageManager<IS, NS>>,
     build_ops: Option<Arc<dyn BuildOps>>,
+    registry_ops: Option<Arc<dyn RegistryOps>>,
     image_store: Option<Arc<IS>>,
 }
 
@@ -26,6 +28,7 @@ impl<IS, NS> ImageGrpcService<IS, NS> {
         Self {
             manager,
             build_ops: None,
+            registry_ops: None,
             image_store: None,
         }
     }
@@ -33,6 +36,11 @@ impl<IS, NS> ImageGrpcService<IS, NS> {
     pub fn with_builder(mut self, image_store: Arc<IS>, build_ops: Arc<dyn BuildOps>) -> Self {
         self.image_store = Some(image_store);
         self.build_ops = Some(build_ops);
+        self
+    }
+
+    pub fn with_registry(mut self, registry_ops: Arc<dyn RegistryOps>) -> Self {
+        self.registry_ops = Some(registry_ops);
         self
     }
 }
@@ -60,6 +68,32 @@ where
         .map_err(map_domain_error)?;
 
         Ok(Response::new(ImportImageResponse {
+            image: Some(to_proto_summary(manifest)),
+        }))
+    }
+
+    async fn pull_image(
+        &self,
+        request: Request<PullImageRequest>,
+    ) -> Result<Response<PullImageResponse>, Status> {
+        let reference = request.into_inner().reference;
+        let img_store = self
+            .image_store
+            .clone()
+            .ok_or_else(|| Status::failed_precondition("image store not configured"))?;
+        let registry = self
+            .registry_ops
+            .clone()
+            .ok_or_else(|| Status::failed_precondition("OCI registry client not configured"))?;
+
+        let manifest = tokio::task::spawn_blocking(move || {
+            registry.pull_image(&reference, img_store.as_ref())
+        })
+        .await
+        .map_err(|e| Status::internal(e.to_string()))?
+        .map_err(map_domain_error)?;
+
+        Ok(Response::new(PullImageResponse {
             image: Some(to_proto_summary(manifest)),
         }))
     }

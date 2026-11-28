@@ -14,11 +14,13 @@ message NetworkSummary {
   string subnet = 3;
   string gateway = 4;
   uint32 attached_nodes = 5;
+  bool nat_enabled = 6;
 }
 
 message CreateNetworkRequest {
   string name = 1;
   string subnet = 2;
+  bool enable_nat = 3;
 }
 
 message CreateNetworkResponse {

@@ -8,19 +8,24 @@ use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
 use ruscker::cli::{
-    parse_bind_mount, parse_link_endpoint, Cli, Commands, ImageCommands, LinkCommands, NetCommands,
+    parse_batch_link_spec, parse_bind_mount, parse_link_endpoint, Cli, Commands, ImageCommands,
+    LinkCommands, NetCommands, TopoCommands,
 };
 use ruscker::domain::cgroup::{parse_cpus_limit, parse_memory_limit, DEFAULT_CPU_PERIOD_US};
+use ruscker::domain::topology::parse_topology_yaml;
+use ruscker::grpc::tls::{load_client_tls, ClientTlsPaths};
 use ruscker::proto::v1::image_service_client::ImageServiceClient;
 use ruscker::proto::v1::link_service_client::LinkServiceClient;
 use ruscker::proto::v1::network_service_client::NetworkServiceClient;
 use ruscker::proto::v1::node_service_client::NodeServiceClient;
 use ruscker::proto::v1::{
-    exec_stream_input, exec_stream_output, AttachBridgeRequest, BuildImageRequest,
+    exec_stream_input, exec_stream_output, AttachBridgeRequest, BatchCommand,
+    BatchCreateLinksRequest, BatchCreateNodesRequest, BatchExecRequest, BuildImageRequest,
     CreateLinkRequest, CreateNetworkRequest, CreateNodeRequest, DeleteLinkRequest, ExecRequest,
-    ExecStart, ExecStreamInput, ImportImageRequest, LinkKind, ListImagesRequest, ListLinksRequest,
-    ListNetworksRequest, ListNodesRequest, NodeStatus, RemoveImageRequest, RemoveNetworkRequest,
-    RemoveNodeRequest, ResourceLimits, StartNodeRequest, StopNodeRequest, StreamLogsRequest,
+    ExecStart, ExecStreamInput, ImportImageRequest, LinkImpairment, LinkKind, ListImagesRequest,
+    ListLinksRequest, ListNetworksRequest, ListNodesRequest, NodeStatus, PullImageRequest,
+    RemoveImageRequest, RemoveNetworkRequest, RemoveNodeRequest, ResourceLimits, StartNodeRequest,
+    StopNodeRequest, StreamLogsRequest, UpdateLinkRequest,
 };
 
 #[tokio::main]
@@ -36,7 +41,10 @@ async fn main() {
     std::process::exit(exit_code);
 }
 
-async fn connect_channel(endpoint: &str) -> Result<Channel, Box<dyn std::error::Error>> {
+async fn connect_channel(
+    endpoint: &str,
+    tls_paths: &ClientTlsPaths,
+) -> Result<Channel, Box<dyn std::error::Error>> {
     if let Some(socket_path) = endpoint.strip_prefix("unix://") {
         let path = PathBuf::from(socket_path);
         let channel = Endpoint::try_from("http://[::]:50051")?
@@ -50,14 +58,22 @@ async fn connect_channel(endpoint: &str) -> Result<Channel, Box<dyn std::error::
             .await?;
         Ok(channel)
     } else {
-        Ok(Endpoint::from_shared(endpoint.to_string())?
-            .connect()
-            .await?)
+        let mut ep = Endpoint::from_shared(endpoint.to_string())?;
+        if let Some(tls_cfg) = load_client_tls(tls_paths)? {
+            ep = ep.tls_config(tls_cfg)?;
+        }
+        Ok(ep.connect().await?)
     }
 }
 
 async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
-    let channel = connect_channel(&cli.endpoint).await?;
+    let tls_paths = ClientTlsPaths {
+        ca: cli.tls_ca,
+        cert: cli.tls_cert,
+        key: cli.tls_key,
+        domain: cli.tls_domain,
+    };
+    let channel = connect_channel(&cli.endpoint, &tls_paths).await?;
 
     match cli.command {
         Commands::Run(args) => {
@@ -120,6 +136,67 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
 
             println!("{} (pid {})", started.node_id, started.pid);
             Ok(0)
+        }
+        Commands::CreateMany(args) => {
+            let mut client = NodeServiceClient::new(channel);
+            let memory_bytes = match args.memory.as_deref() {
+                Some(m) => parse_memory_limit(m)?,
+                None => 0,
+            };
+            let (cpu_quota_us, cpu_period_us) = match args.cpus.as_deref() {
+                Some(c) => parse_cpus_limit(c)?,
+                None => (0, DEFAULT_CPU_PERIOD_US),
+            };
+            let pids_limit = args.pids_limit.unwrap_or(0);
+            let limits = (memory_bytes > 0 || cpu_quota_us > 0 || pids_limit > 0).then_some(
+                ResourceLimits {
+                    memory_bytes,
+                    cpu_quota_us,
+                    cpu_period_us,
+                    pids_limit,
+                },
+            );
+            let rootfs = args
+                .rootfs
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let image = args.image.unwrap_or_default();
+            let workdir = args.workdir.unwrap_or_default();
+
+            let nodes = args
+                .names
+                .into_iter()
+                .map(|name| CreateNodeRequest {
+                    name,
+                    hostname: String::new(),
+                    rootfs: rootfs.clone(),
+                    image: image.clone(),
+                    command: args.command.clone(),
+                    env: args.env.clone(),
+                    workdir: workdir.clone(),
+                    mounts: Vec::new(),
+                    limits,
+                })
+                .collect();
+
+            let res = client
+                .batch_create_nodes(BatchCreateNodesRequest {
+                    nodes,
+                    auto_start: !args.no_start,
+                })
+                .await?
+                .into_inner();
+
+            let mut failed = false;
+            for r in res.results {
+                if r.error.is_empty() {
+                    println!("{} -> {} (pid {})", r.name, r.node_id, r.pid);
+                } else {
+                    eprintln!("{} -> ERROR: {}", r.name, r.error);
+                    failed = true;
+                }
+            }
+            Ok(if failed { 1 } else { 0 })
         }
         Commands::Ps(args) => {
             let mut client = NodeServiceClient::new(channel);
@@ -225,6 +302,42 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
             io::stderr().write_all(&res.stderr)?;
             Ok(res.exit_code)
         }
+        Commands::ExecMany(args) => {
+            let mut client = NodeServiceClient::new(channel);
+            let commands = args
+                .commands
+                .into_iter()
+                .map(|cmd| BatchCommand {
+                    args: vec!["/bin/sh".into(), "-c".into(), cmd],
+                })
+                .collect();
+            let res = client
+                .batch_exec(BatchExecRequest {
+                    node_ids: args.nodes,
+                    commands,
+                    env: args.env,
+                    workdir: args.workdir.unwrap_or_default(),
+                })
+                .await?
+                .into_inner();
+
+            let mut worst_code = 0;
+            for r in res.results {
+                let display_cmd = r.command.last().cloned().unwrap_or_default();
+                println!("==> [{}] $ {}", r.node_id, display_cmd);
+                if !r.error.is_empty() {
+                    eprintln!("ERROR: {}", r.error);
+                    worst_code = 125;
+                } else {
+                    io::stdout().write_all(&r.stdout)?;
+                    io::stderr().write_all(&r.stderr)?;
+                    if r.exit_code != 0 && worst_code == 0 {
+                        worst_code = r.exit_code;
+                    }
+                }
+            }
+            Ok(worst_code)
+        }
         Commands::Logs(args) => {
             use futures_util::StreamExt;
             let mut client = NodeServiceClient::new(channel);
@@ -286,6 +399,21 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                     if let Some(info) = res.image {
                         println!(
                             "{}:{} ({} layer(s))",
+                            info.name,
+                            info.tag,
+                            info.layers.len()
+                        );
+                    }
+                    Ok(0)
+                }
+                ImageCommands::Pull { reference } => {
+                    let res = client
+                        .pull_image(PullImageRequest { reference })
+                        .await?
+                        .into_inner();
+                    if let Some(info) = res.image {
+                        println!(
+                            "Pulled {}:{} ({} layer(s))",
                             info.name,
                             info.tag,
                             info.layers.len()
@@ -358,11 +486,12 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
         Commands::Net(net) => {
             let mut client = NetworkServiceClient::new(channel);
             match net.command {
-                NetCommands::Create { name, subnet } => {
+                NetCommands::Create { name, subnet, nat } => {
                     let res = client
                         .create_network(CreateNetworkRequest {
                             name,
                             subnet: subnet.unwrap_or_default(),
+                            enable_nat: nat,
                         })
                         .await?
                         .into_inner();
@@ -427,16 +556,53 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                     }
                     Ok(0)
                 }
+                LinkCommands::CreateMany { specs, mtu } => {
+                    let mut links = Vec::with_capacity(specs.len());
+                    for raw in specs {
+                        let p = parse_batch_link_spec(&raw)?;
+                        links.push(CreateLinkRequest {
+                            node_a: p.node_a,
+                            if_a: p.if_a,
+                            ip_a: p.ip_a,
+                            node_b: p.node_b,
+                            if_b: p.if_b,
+                            ip_b: p.ip_b,
+                            mtu: mtu.unwrap_or(0),
+                        });
+                    }
+                    let res = client
+                        .batch_create_links(BatchCreateLinksRequest { links })
+                        .await?
+                        .into_inner();
+
+                    let mut failed = false;
+                    for r in res.results {
+                        if r.error.is_empty() {
+                            if let Some(l) = r.link {
+                                println!(
+                                    "{} ({}:{} <-> {}:{})",
+                                    l.link_id, l.node_a, l.if_a, l.node_b, l.if_b
+                                );
+                            }
+                        } else {
+                            eprintln!("ERROR: {}", r.error);
+                            failed = true;
+                        }
+                    }
+                    Ok(if failed { 1 } else { 0 })
+                }
                 LinkCommands::Attach {
                     node,
                     network,
                     if_name,
+                    ports,
                 } => {
                     let res = client
                         .attach_bridge(AttachBridgeRequest {
                             node_id: node,
                             network_name: network,
                             if_name: if_name.unwrap_or_default(),
+                            ports,
                         })
                         .await?
                         .into_inner();
@@ -480,8 +646,182 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                     println!("{}", res.link_id);
                     Ok(0)
                 }
+                LinkCommands::Impair {
+                    link_id,
+                    delay_ms,
+                    jitter_ms,
+                    loss_percent,
+                    rate_kbit,
+                } => {
+                    let res = client
+                        .update_link(UpdateLinkRequest {
+                            link_id,
+                            impairment: Some(LinkImpairment {
+                                delay_ms,
+                                jitter_ms,
+                                loss_percent,
+                                rate_kbit,
+                            }),
+                        })
+                        .await?
+                        .into_inner();
+                    if let Some(l) = res.link {
+                        println!("updated {}", l.link_id);
+                    }
+                    Ok(0)
+                }
             }
         }
+        Commands::Topo(topo) => match topo.command {
+            TopoCommands::Up { file } => {
+                let yaml = std::fs::read_to_string(&file)?;
+                let spec = parse_topology_yaml(&yaml)?;
+                let mut net_client = NetworkServiceClient::new(channel.clone());
+                let mut node_client = NodeServiceClient::new(channel.clone());
+                let mut link_client = LinkServiceClient::new(channel);
+
+                for (net_name, net_cfg) in &spec.networks {
+                    let res = net_client
+                        .create_network(CreateNetworkRequest {
+                            name: net_name.clone(),
+                            subnet: net_cfg.subnet.clone().unwrap_or_default(),
+                            enable_nat: net_cfg.nat,
+                        })
+                        .await?
+                        .into_inner();
+                    if let Some(n) = res.network {
+                        println!("network {} ({})", n.name, n.subnet);
+                    }
+                }
+
+                for (node_name, node_cfg) in &spec.nodes {
+                    let memory_bytes = match node_cfg.memory.as_deref() {
+                        Some(m) => parse_memory_limit(m)?,
+                        None => 0,
+                    };
+                    let (cpu_quota_us, cpu_period_us) = match node_cfg.cpus.as_deref() {
+                        Some(c) => parse_cpus_limit(c)?,
+                        None => (0, DEFAULT_CPU_PERIOD_US),
+                    };
+                    let pids_limit = node_cfg.pids_limit.unwrap_or(0);
+                    let limits = (memory_bytes > 0 || cpu_quota_us > 0 || pids_limit > 0)
+                        .then_some(ResourceLimits {
+                            memory_bytes,
+                            cpu_quota_us,
+                            cpu_period_us,
+                            pids_limit,
+                        });
+
+                    let created = node_client
+                        .create_node(CreateNodeRequest {
+                            name: node_name.clone(),
+                            hostname: node_cfg.hostname.clone().unwrap_or_default(),
+                            rootfs: String::new(),
+                            image: node_cfg.image.clone(),
+                            command: node_cfg.command.clone(),
+                            env: node_cfg.env.clone(),
+                            workdir: node_cfg.workdir.clone().unwrap_or_default(),
+                            mounts: Vec::new(),
+                            limits,
+                        })
+                        .await?
+                        .into_inner();
+
+                    let started = node_client
+                        .start_node(StartNodeRequest {
+                            node_id: created.node_id.clone(),
+                        })
+                        .await?
+                        .into_inner();
+                    println!(
+                        "node {} -> {} (pid {})",
+                        node_name, started.node_id, started.pid
+                    );
+
+                    for attach in &node_cfg.networks {
+                        let att = link_client
+                            .attach_bridge(AttachBridgeRequest {
+                                node_id: started.node_id.clone(),
+                                network_name: attach.network.clone(),
+                                if_name: attach.if_name.clone().unwrap_or_default(),
+                                ports: attach.ports.clone(),
+                            })
+                            .await?
+                            .into_inner();
+                        if let Some(l) = att.link {
+                            println!(
+                                "  attached {} to {} ({})",
+                                node_name, attach.network, l.ip_a
+                            );
+                        }
+                    }
+                }
+
+                for link in &spec.links {
+                    let (node_a, if_a) = parse_link_endpoint(&link.a)?;
+                    let (node_b, if_b) = parse_link_endpoint(&link.b)?;
+                    let res = link_client
+                        .create_link(CreateLinkRequest {
+                            node_a,
+                            if_a,
+                            ip_a: link.ip_a.clone().unwrap_or_default(),
+                            node_b,
+                            if_b,
+                            ip_b: link.ip_b.clone().unwrap_or_default(),
+                            mtu: link.mtu.unwrap_or(0),
+                        })
+                        .await?
+                        .into_inner();
+                    if let Some(l) = res.link {
+                        println!("link {} ({} <-> {})", l.link_id, link.a, link.b);
+                    }
+                }
+
+                println!("Topology '{}' is up.", spec.name);
+                Ok(0)
+            }
+            TopoCommands::Down { file } => {
+                let yaml = std::fs::read_to_string(&file)?;
+                let spec = parse_topology_yaml(&yaml)?;
+                let mut net_client = NetworkServiceClient::new(channel.clone());
+                let mut node_client = NodeServiceClient::new(channel.clone());
+                let mut link_client = LinkServiceClient::new(channel);
+
+                for node_name in spec.nodes.keys() {
+                    if let Ok(resp) = link_client
+                        .list_links(ListLinksRequest {
+                            node_id: node_name.clone(),
+                        })
+                        .await
+                    {
+                        for l in resp.into_inner().links {
+                            let _ = link_client
+                                .delete_link(DeleteLinkRequest { link_id: l.link_id })
+                                .await;
+                        }
+                    }
+                    let _ = node_client
+                        .remove_node(RemoveNodeRequest {
+                            node_id: node_name.clone(),
+                            force: true,
+                        })
+                        .await;
+                    println!("removed node {node_name}");
+                }
+
+                for net_name in spec.networks.keys() {
+                    let _ = net_client
+                        .remove_network(RemoveNetworkRequest {
+                            name: net_name.clone(),
+                        })
+                        .await;
+                    println!("removed network {net_name}");
+                }
+
+                println!("Topology '{}' is down.", spec.name);
+                Ok(0)
+            }
+        },
     }
 }
 

@@ -335,6 +335,32 @@ where
         self.refresh_liveness(node)
     }
 
+    /// Reconciles persisted node state against live OS processes on daemon startup.
+    /// Any node recorded as `Running` whose PID is no longer alive is marked `Stopped`,
+    /// its PID is cleared, and any residual cgroup directory is cleaned up.
+    /// Returns the number of reconciled nodes.
+    pub fn reconcile_on_startup(&self) -> DomainResult<usize> {
+        let mut reconciled = 0;
+        for mut node in self.store.list()? {
+            if node.status == NodeStatus::Running {
+                let alive = node
+                    .pid
+                    .map(|p| self.runtime.is_process_alive(p))
+                    .unwrap_or(false);
+                if !alive {
+                    node.status = NodeStatus::Stopped;
+                    node.pid = None;
+                    if let Some(ref cg) = self.cgroups {
+                        let _ = cg.remove_cgroup(&node.node_id);
+                    }
+                    self.store.update(node)?;
+                    reconciled += 1;
+                }
+            }
+        }
+        Ok(reconciled)
+    }
+
     pub fn exec(
         &self,
         id_or_name: &str,
@@ -897,5 +923,40 @@ mod tests {
         // Removing the running node with force removes its cgroup
         mgr.remove_node("limited", true).unwrap();
         assert!(!cg.applied.lock().unwrap().contains_key(&running.node_id));
+    }
+
+    #[test]
+    fn reconcile_on_startup_marks_dead_nodes_stopped_and_cleans_cgroups() {
+        use crate::domain::cgroup::test_support::FakeCgroupOps;
+
+        let cg = Arc::new(FakeCgroupOps::default());
+        let (mgr, rt) = make_manager();
+        let mgr = mgr.with_cgroups(cg.clone());
+
+        let mut alive_spec = valid_spec("alive-node");
+        alive_spec.limits.pids_limit = Some(16);
+        let alive = mgr.create_node(alive_spec).unwrap();
+        mgr.start_node(&alive.node_id).unwrap();
+
+        let mut dead_spec = valid_spec("orphan-node");
+        dead_spec.limits.pids_limit = Some(16);
+        let dead = mgr.create_node(dead_spec).unwrap();
+        let dead_running = mgr.start_node(&dead.node_id).unwrap();
+
+        // Simulate daemon crash/reboot where orphan-node's PID is gone
+        rt.mark_dead(dead_running.pid.unwrap());
+        assert!(cg.applied.lock().unwrap().contains_key(&dead.node_id));
+
+        let reconciled = mgr.reconcile_on_startup().unwrap();
+        assert_eq!(reconciled, 1);
+
+        let dead_after = mgr.inspect_node(&dead.node_id).unwrap();
+        assert_eq!(dead_after.status, NodeStatus::Stopped);
+        assert_eq!(dead_after.pid, None);
+        assert!(!cg.applied.lock().unwrap().contains_key(&dead.node_id));
+
+        let alive_after = mgr.inspect_node(&alive.node_id).unwrap();
+        assert_eq!(alive_after.status, NodeStatus::Running);
+        assert!(cg.applied.lock().unwrap().contains_key(&alive.node_id));
     }
 }

@@ -16,6 +16,7 @@ use ruscker::grpc::image::ImageGrpcService;
 use ruscker::grpc::link::LinkGrpcService;
 use ruscker::grpc::network::NetworkGrpcService;
 use ruscker::grpc::node::NodeGrpcService;
+use ruscker::grpc::tls::{load_server_tls, ServerTlsPaths};
 use ruscker::proto::v1::image_service_server::ImageServiceServer;
 use ruscker::proto::v1::link_service_server::LinkServiceServer;
 use ruscker::proto::v1::network_service_server::NetworkServiceServer;
@@ -26,6 +27,7 @@ use ruscker::sys::id::RandomIdGenerator;
 use ruscker::sys::image_store::FsImageStore;
 use ruscker::sys::net_store::{JsonLinkStore, JsonNetworkStore};
 use ruscker::sys::network::LinuxNetOps;
+use ruscker::sys::oci::OciRegistryClient;
 use ruscker::sys::overlay::LinuxOverlayOps;
 use ruscker::sys::runtime::LinuxRuntime;
 use ruscker::sys::store::JsonNodeStore;
@@ -48,6 +50,18 @@ struct DaemonArgs {
     /// State root directory
     #[arg(long, default_value = "/var/lib/ruscker")]
     root: PathBuf,
+
+    /// Server TLS certificate PEM path (for TCP --listen)
+    #[arg(long)]
+    tls_cert: Option<PathBuf>,
+
+    /// Server TLS private key PEM path (for TCP --listen)
+    #[arg(long)]
+    tls_key: Option<PathBuf>,
+
+    /// Client CA certificate PEM path to enforce mutual TLS (mTLS)
+    #[arg(long)]
+    tls_ca: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -78,8 +92,14 @@ async fn run_daemon(args: DaemonArgs) -> Result<(), Box<dyn std::error::Error>> 
             .with_cgroups(cgroup_ops)
             .with_logs_root(args.root.clone()),
     );
+    match node_manager.reconcile_on_startup() {
+        Ok(0) => {}
+        Ok(n) => eprintln!("rusckerd reconciled {n} stopped node(s) on startup"),
+        Err(err) => eprintln!("rusckerd startup reconciliation warning: {err}"),
+    }
     let image_manager = Arc::new(ImageManager::new(image_store.clone(), node_store.clone()));
     let build_ops = Arc::new(LinuxBuildOps::discover(args.root.clone())?);
+    let registry_ops = Arc::new(OciRegistryClient::new(args.root.clone()));
     let network_manager = Arc::new(NetworkManager::new(net_store.clone(), net_ops.clone()));
     let link_manager = Arc::new(LinkManager::new(
         link_store, node_store, net_store, net_ops, id_gen,
@@ -87,14 +107,27 @@ async fn run_daemon(args: DaemonArgs) -> Result<(), Box<dyn std::error::Error>> 
 
     let node_service = NodeServiceServer::new(NodeGrpcService::new(node_manager));
     let image_service = ImageServiceServer::new(
-        ImageGrpcService::new(image_manager).with_builder(image_store, build_ops),
+        ImageGrpcService::new(image_manager)
+            .with_builder(image_store, build_ops)
+            .with_registry(registry_ops),
     );
     let network_service = NetworkServiceServer::new(NetworkGrpcService::new(network_manager));
     let link_service = LinkServiceServer::new(LinkGrpcService::new(link_manager));
 
     if let Some(addr) = args.listen {
-        eprintln!("rusckerd listening on tcp://{addr}");
-        Server::builder()
+        let tls = load_server_tls(&ServerTlsPaths {
+            cert: args.tls_cert,
+            key: args.tls_key,
+            client_ca: args.tls_ca,
+        })?;
+        let mut builder = Server::builder();
+        if let Some(tls_cfg) = tls {
+            builder = builder.tls_config(tls_cfg)?;
+            eprintln!("rusckerd listening on https://{addr} (TLS/mTLS enabled)");
+        } else {
+            eprintln!("rusckerd listening on tcp://{addr}");
+        }
+        builder
             .add_service(node_service)
             .add_service(image_service)
             .add_service(network_service)

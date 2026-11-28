@@ -2,7 +2,7 @@
 
 **ruscker** is a minimal, spec-driven Linux container runtime written in Rust on top of Linux kernel primitives (`unshare`/`setns` namespaces, `pivot_root`, `overlayfs`, `rtnetlink` bridges and direct container-to-container `veth` links, `cgroups v2`, capability dropping, `PR_SET_NO_NEW_PRIVS`, and classic BPF `seccomp`), controlled via a versioned **gRPC (`tonic`/Protobuf)** API.
 
-> **Status:** Phases 0–6 implemented on `develop` (PRs #1–#8).
+> **Status:** `v0.2.0` — Phases 0–6 plus NAT/DNAT port forwarding, OCI registry `pull`, declarative YAML topologies, TLS/mTLS, `tc netem` link impairment, batch gRPC/CLI commands, and daemon startup reconciliation.
 
 ---
 
@@ -25,13 +25,17 @@ flowchart LR
 ## Key Capabilities
 
 - **Userspace & Process Isolation**: `PID`, `UTS`, `MNT`, `IPC`, and `NET` namespaces, `pivot_root`, private mount propagation, `/proc`, read-only `/sys`, minimal `tmpfs` `/dev`, and read-only/read-write bind mounts (`-v`).
-- **Content-Addressed Images & `overlayfs`**: Import `.tar` / `.tar.gz` rootfs archives with SHA-256 deduplication and path-traversal protection; mount per-node copy-on-write `overlayfs` layers.
+- **Content-Addressed Images, OCI Pull & `overlayfs`**: Import `.tar` / `.tar.gz` rootfs archives or pull directly from OCI Distribution v2 registries (`ruscker image pull alpine:latest`) with SHA-256 deduplication and path-traversal protection; mount per-node copy-on-write `overlayfs` layers.
 - **Custom Image Builder (`Rusckerfile`)**: Build layered images with `FROM`, `WORKDIR`, `ENV`, `COPY`, `RUN`, and `CMD` via streaming `ImageService.BuildImage`.
-- **Flexible Container Networking (`rtnetlink`)**:
+- **Flexible Container Networking (`rtnetlink`, `nftables`, `tc netem`)**:
   - **Direct point-to-point `veth` links** between arbitrary pairs of running containers (`ruscker link create node-a:eth1 node-b:eth1 --ip-a ... --ip-b ...`).
-  - **Managed Linux bridge networks** with persistent IPv4 IPAM (`ruscker net create`, `ruscker link attach`).
-- **Resource Limits & Streaming**: `cgroups v2` (`--memory`, `--cpus`, `--pids-limit`), captured container logs (`ruscker logs [-f]`), and unary or interactive bidirectional streaming `exec` (`ruscker exec [-i]`).
-- **Security Hardening**: Minimal default Linux capability set, `PR_SET_NO_NEW_PRIVS`, and classic BPF `seccomp` denylist applied before `execvp`.
+  - **Managed Linux bridge networks** with persistent IPv4 IPAM, optional outbound `nftables` NAT (`--nat`), host-to-container DNAT port forwarding (`-p`), and automatic `/etc/hosts` sync (`ruscker net create`, `ruscker link attach`).
+  - **Live link impairment** via `tc netem` (`ruscker link impair <id> --delay-ms ... --loss-pct ... --rate-kbps ...`).
+- **Declarative Topologies & Batch Operations**:
+  - Deploy/teardown multi-node topologies from YAML (`ruscker topo up examples/lab-mesh.yaml`, `ruscker topo down ...`).
+  - Batch gRPC/CLI commands for creating multiple nodes, executing one or many commands across multiple nodes, and wiring multiple P2P links (`ruscker create-many`, `ruscker exec-many`, `ruscker link create-many`).
+- **Resource Limits, Streaming & Daemon Ergonomics**: `cgroups v2` (`--memory`, `--cpus`, `--pids-limit`), captured container logs (`ruscker logs [-f]`), unary or interactive bidirectional streaming `exec` (`ruscker exec [-i]`), startup orphan reconciliation, and a ready-to-use `deploy/rusckerd.service` systemd unit.
+- **Security Hardening & mTLS**: Minimal default Linux capability set, `PR_SET_NO_NEW_PRIVS`, classic BPF `seccomp` denylist, and optional TLS / mutual TLS (`--tls-cert`, `--tls-key`, `--tls-ca`) for TCP gRPC listeners.
 
 ---
 
@@ -70,7 +74,7 @@ sudo ./target/release/rusckerd --socket /tmp/rusckerd.sock --root /tmp/ruscker-s
 
 ### Running Tests
 ```bash
-# Fast unprivileged unit test suite (39 tests)
+# Fast unprivileged unit test suite (50 tests)
 cargo test
 
 # Privileged Linux kernel integration suite (6 tests, Phases 1–6)

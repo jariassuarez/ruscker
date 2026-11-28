@@ -15,8 +15,9 @@ This roadmap sequences `ruscker` into small, independently verifiable phases. Ev
 | **Phase 4** | `cgroups v2` limits, container log capture/`StreamLogs`, bidirectional `ExecStream` | **Done** | #6 |
 | **Phase 5** | `Rusckerfile` parser, `LinuxBuildOps`, streaming `ImageService.BuildImage`, default `CMD` inheritance | **Done** | #7 |
 | **Phase 6** | Capability dropping, `PR_SET_NO_NEW_PRIVS`, classic BPF `seccomp` denylist | **Done** | #8 |
+| **v0.2.0 Extensions** | `nftables` NAT & `-p` DNAT + `/etc/hosts`, OCI `image pull`, YAML `topo up\|down`, TCP TLS/mTLS, `tc netem` impairment, batch gRPC/CLI commands, startup reconciliation & systemd unit | **Done** | #12–#19 |
 
-> **Deferred Stretch Goals (not yet implemented):** `nftables` NAT masquerading & DNAT `-p` port forwarding, embedded DNS server, OCI registry `pull`, mTLS for TCP gRPC listeners, and rootless mode (`CLONE_NEWUSER` + `pasta`).
+> **Deferred Stretch Goals (not yet implemented):** Embedded DNS server on bridge gateway, rootless mode (`CLONE_NEWUSER` + `pasta`), and strict allowlist `seccomp` profile.
 
 ## Phase Overview
 

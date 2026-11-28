@@ -13,9 +13,11 @@ use crate::domain::ports::{
 use crate::grpc::map_domain_error;
 use crate::proto::v1::node_service_server::NodeService;
 use crate::proto::v1::{
-    BindMount, CreateNodeRequest, CreateNodeResponse, ExecRequest, ExecResponse, ExecStreamInput,
-    ExecStreamOutput, InspectNodeRequest, InspectNodeResponse, ListNodesRequest, ListNodesResponse,
-    LogChunk, NodeStatus as ProtoNodeStatus, NodeSummary, RemoveNodeRequest, RemoveNodeResponse,
+    BatchCreateNodesRequest, BatchCreateNodesResponse, BatchExecRequest, BatchExecResponse,
+    BatchExecResult, BatchNodeResult, BindMount, CreateNodeRequest, CreateNodeResponse,
+    ExecRequest, ExecResponse, ExecStreamInput, ExecStreamOutput, InspectNodeRequest,
+    InspectNodeResponse, ListNodesRequest, ListNodesResponse, LogChunk,
+    NodeStatus as ProtoNodeStatus, NodeSummary, RemoveNodeRequest, RemoveNodeResponse,
     ResourceLimits as ProtoResourceLimits, StartNodeRequest, StartNodeResponse, StopNodeRequest,
     StopNodeResponse, StreamLogsRequest,
 };
@@ -460,6 +462,153 @@ where
 
         Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
     }
+
+    async fn batch_create_nodes(
+        &self,
+        request: Request<BatchCreateNodesRequest>,
+    ) -> Result<Response<BatchCreateNodesResponse>, Status> {
+        let req = request.into_inner();
+        if req.nodes.is_empty() {
+            return Err(Status::invalid_argument(
+                "batch_create_nodes requires at least one node",
+            ));
+        }
+
+        let mgr = Arc::clone(&self.manager);
+        let auto_start = req.auto_start;
+        let nodes = req.nodes;
+
+        let results = tokio::task::spawn_blocking(move || {
+            let mut out = Vec::with_capacity(nodes.len());
+            for item in nodes {
+                let name = item.name.clone();
+                let spec = create_node_req_to_spec(item);
+                match mgr.create_node(spec) {
+                    Ok(rec) => {
+                        if auto_start {
+                            match mgr.start_node(&rec.node_id) {
+                                Ok(started) => out.push(BatchNodeResult {
+                                    name,
+                                    node_id: started.node_id,
+                                    pid: started.pid.unwrap_or(0),
+                                    error: String::new(),
+                                }),
+                                Err(err) => out.push(BatchNodeResult {
+                                    name,
+                                    node_id: rec.node_id,
+                                    pid: 0,
+                                    error: err.to_string(),
+                                }),
+                            }
+                        } else {
+                            out.push(BatchNodeResult {
+                                name,
+                                node_id: rec.node_id,
+                                pid: 0,
+                                error: String::new(),
+                            });
+                        }
+                    }
+                    Err(err) => out.push(BatchNodeResult {
+                        name,
+                        node_id: String::new(),
+                        pid: 0,
+                        error: err.to_string(),
+                    }),
+                }
+            }
+            out
+        })
+        .await
+        .map_err(|e| Status::internal(e.to_string()))?;
+
+        Ok(Response::new(BatchCreateNodesResponse { results }))
+    }
+
+    async fn batch_exec(
+        &self,
+        request: Request<BatchExecRequest>,
+    ) -> Result<Response<BatchExecResponse>, Status> {
+        let req = request.into_inner();
+        if req.node_ids.is_empty() || req.commands.is_empty() {
+            return Err(Status::invalid_argument(
+                "batch_exec requires at least one node_id and one command",
+            ));
+        }
+
+        let mgr = Arc::clone(&self.manager);
+        let workdir = (!req.workdir.is_empty()).then_some(req.workdir);
+        let env = req.env;
+        let node_ids = req.node_ids;
+        let commands = req.commands;
+
+        let results = tokio::task::spawn_blocking(move || {
+            let mut out = Vec::with_capacity(node_ids.len() * commands.len());
+            for node_id in &node_ids {
+                for cmd in &commands {
+                    match mgr.exec(node_id, cmd.args.clone(), env.clone(), workdir.clone()) {
+                        Ok(res) => out.push(BatchExecResult {
+                            node_id: node_id.clone(),
+                            command: cmd.args.clone(),
+                            exit_code: res.exit_code,
+                            stdout: res.stdout,
+                            stderr: res.stderr,
+                            error: String::new(),
+                        }),
+                        Err(err) => out.push(BatchExecResult {
+                            node_id: node_id.clone(),
+                            command: cmd.args.clone(),
+                            exit_code: 125,
+                            stdout: Vec::new(),
+                            stderr: Vec::new(),
+                            error: err.to_string(),
+                        }),
+                    }
+                }
+            }
+            out
+        })
+        .await
+        .map_err(|e| Status::internal(e.to_string()))?;
+
+        Ok(Response::new(BatchExecResponse { results }))
+    }
+}
+
+fn create_node_req_to_spec(req: CreateNodeRequest) -> CreateNodeSpec {
+    let limits = req
+        .limits
+        .map(|l| DomainResourceLimits {
+            memory_bytes: (l.memory_bytes > 0).then_some(l.memory_bytes),
+            cpu_quota_us: (l.cpu_quota_us > 0).then_some(l.cpu_quota_us),
+            cpu_period_us: if l.cpu_period_us > 0 {
+                l.cpu_period_us
+            } else {
+                DEFAULT_CPU_PERIOD_US
+            },
+            pids_limit: (l.pids_limit > 0).then_some(l.pids_limit),
+        })
+        .unwrap_or_default();
+
+    CreateNodeSpec {
+        name: req.name,
+        hostname: (!req.hostname.is_empty()).then_some(req.hostname),
+        rootfs: PathBuf::from(req.rootfs),
+        image: (!req.image.is_empty()).then_some(req.image),
+        command: req.command,
+        env: req.env,
+        workdir: (!req.workdir.is_empty()).then(|| PathBuf::from(req.workdir)),
+        mounts: req
+            .mounts
+            .into_iter()
+            .map(|m| BindMountSpec {
+                source: PathBuf::from(m.source),
+                target: PathBuf::from(m.target),
+                read_only: m.read_only,
+            })
+            .collect(),
+        limits,
+    }
 }
 
 fn to_proto_status(status: DomainNodeStatus) -> i32 {
@@ -609,5 +758,71 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(not_found.code(), Code::NotFound);
+    }
+
+    #[tokio::test]
+    async fn grpc_batch_create_nodes_and_batch_exec() {
+        use crate::proto::v1::{BatchCommand, BatchCreateNodesRequest, BatchExecRequest};
+
+        let svc = make_service();
+        let created = svc
+            .batch_create_nodes(Request::new(BatchCreateNodesRequest {
+                auto_start: true,
+                nodes: vec![
+                    CreateNodeRequest {
+                        name: "n1".into(),
+                        hostname: String::new(),
+                        rootfs: "/tmp/r".into(),
+                        image: String::new(),
+                        command: vec!["/bin/sleep".into(), "60".into()],
+                        env: vec![],
+                        workdir: String::new(),
+                        mounts: vec![],
+                        limits: None,
+                    },
+                    CreateNodeRequest {
+                        name: "n2".into(),
+                        hostname: String::new(),
+                        rootfs: "/tmp/r".into(),
+                        image: String::new(),
+                        command: vec!["/bin/sleep".into(), "60".into()],
+                        env: vec![],
+                        workdir: String::new(),
+                        mounts: vec![],
+                        limits: None,
+                    },
+                ],
+            }))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(created.results.len(), 2);
+        assert!(created
+            .results
+            .iter()
+            .all(|r| r.error.is_empty() && r.pid > 0));
+
+        let exec = svc
+            .batch_exec(Request::new(BatchExecRequest {
+                node_ids: vec!["n1".into(), "n2".into()],
+                commands: vec![
+                    BatchCommand {
+                        args: vec!["hostname".into()],
+                    },
+                    BatchCommand {
+                        args: vec!["id".into()],
+                    },
+                ],
+                env: vec![],
+                workdir: String::new(),
+            }))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(exec.results.len(), 4);
+        assert!(exec
+            .results
+            .iter()
+            .all(|r| r.exit_code == 0 && r.error.is_empty()));
     }
 }

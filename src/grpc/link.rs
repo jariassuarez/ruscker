@@ -3,15 +3,17 @@ use std::sync::Arc;
 use tonic::{Request, Response, Status};
 
 use crate::domain::link::{CreateP2pLinkSpec, LinkManager};
+use crate::domain::netem::NetemSpec;
 use crate::domain::ports::{
     IdGenerator, LinkKind as DomainLinkKind, LinkRecord, LinkStore, NetOps, NetworkStore, NodeStore,
 };
 use crate::grpc::map_domain_error;
 use crate::proto::v1::link_service_server::LinkService;
 use crate::proto::v1::{
-    AttachBridgeRequest, AttachBridgeResponse, CreateLinkRequest, CreateLinkResponse,
-    DeleteLinkRequest, DeleteLinkResponse, LinkKind as ProtoLinkKind, LinkSummary,
-    ListLinksRequest, ListLinksResponse,
+    AttachBridgeRequest, AttachBridgeResponse, BatchCreateLinksRequest, BatchCreateLinksResponse,
+    BatchLinkResult, CreateLinkRequest, CreateLinkResponse, DeleteLinkRequest, DeleteLinkResponse,
+    LinkKind as ProtoLinkKind, LinkSummary, ListLinksRequest, ListLinksResponse, UpdateLinkRequest,
+    UpdateLinkResponse,
 };
 
 pub struct LinkGrpcService<LS, NS, NetS, Net, I> {
@@ -66,13 +68,41 @@ where
         let if_name = (!req.if_name.is_empty()).then_some(req.if_name);
         let mgr = Arc::clone(&self.manager);
         let record = tokio::task::spawn_blocking(move || {
-            mgr.attach_bridge(&req.node_id, &req.network_name, if_name.as_deref())
+            mgr.attach_bridge(
+                &req.node_id,
+                &req.network_name,
+                if_name.as_deref(),
+                &req.ports,
+            )
         })
         .await
         .map_err(|e| Status::internal(e.to_string()))?
         .map_err(map_domain_error)?;
 
         Ok(Response::new(AttachBridgeResponse {
+            link: Some(to_proto_link(record)),
+        }))
+    }
+
+    async fn update_link(
+        &self,
+        request: Request<UpdateLinkRequest>,
+    ) -> Result<Response<UpdateLinkResponse>, Status> {
+        let req = request.into_inner();
+        let imp = req.impairment.unwrap_or_default();
+        let spec = NetemSpec {
+            delay_ms: imp.delay_ms,
+            jitter_ms: imp.jitter_ms,
+            loss_percent: imp.loss_percent,
+            rate_kbit: imp.rate_kbit,
+        };
+        let mgr = Arc::clone(&self.manager);
+        let record = tokio::task::spawn_blocking(move || mgr.update_link(&req.link_id, &spec))
+            .await
+            .map_err(|e| Status::internal(e.to_string()))?
+            .map_err(map_domain_error)?;
+
+        Ok(Response::new(UpdateLinkResponse {
             link: Some(to_proto_link(record)),
         }))
     }
@@ -107,6 +137,49 @@ where
             links: records.into_iter().map(to_proto_link).collect(),
         }))
     }
+
+    async fn batch_create_links(
+        &self,
+        request: Request<BatchCreateLinksRequest>,
+    ) -> Result<Response<BatchCreateLinksResponse>, Status> {
+        let links = request.into_inner().links;
+        if links.is_empty() {
+            return Err(Status::invalid_argument(
+                "batch_create_links requires at least one link",
+            ));
+        }
+
+        let mgr = Arc::clone(&self.manager);
+        let results = tokio::task::spawn_blocking(move || {
+            let mut out = Vec::with_capacity(links.len());
+            for req in links {
+                let spec = CreateP2pLinkSpec {
+                    node_a: req.node_a,
+                    if_a: req.if_a,
+                    ip_a: (!req.ip_a.is_empty()).then_some(req.ip_a),
+                    node_b: req.node_b,
+                    if_b: req.if_b,
+                    ip_b: (!req.ip_b.is_empty()).then_some(req.ip_b),
+                    mtu: (req.mtu > 0).then_some(req.mtu),
+                };
+                match mgr.create_p2p_link(spec) {
+                    Ok(rec) => out.push(BatchLinkResult {
+                        link: Some(to_proto_link(rec)),
+                        error: String::new(),
+                    }),
+                    Err(err) => out.push(BatchLinkResult {
+                        link: None,
+                        error: err.to_string(),
+                    }),
+                }
+            }
+            out
+        })
+        .await
+        .map_err(|e| Status::internal(e.to_string()))?;
+
+        Ok(Response::new(BatchCreateLinksResponse { results }))
+    }
 }
 
 fn to_proto_link(r: LinkRecord) -> LinkSummary {
@@ -125,6 +198,7 @@ fn to_proto_link(r: LinkRecord) -> LinkSummary {
         ip_b: r.ip_b.unwrap_or_default(),
         network_name: r.network_name.unwrap_or_default(),
         mtu: r.mtu.unwrap_or(0),
+        ports: r.ports,
     }
 }
 
