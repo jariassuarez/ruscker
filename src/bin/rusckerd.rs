@@ -26,6 +26,7 @@ use ruscker::sys::cgroup::{LinuxCgroupOps, DEFAULT_CGROUP_ROOT};
 use ruscker::sys::dns::spawn_bridge_dns_reconciler;
 use ruscker::sys::id::RandomIdGenerator;
 use ruscker::sys::image_store::FsImageStore;
+use ruscker::sys::metrics::spawn_metrics_server;
 use ruscker::sys::net_store::{JsonLinkStore, JsonNetworkStore};
 use ruscker::sys::network::LinuxNetOps;
 use ruscker::sys::oci::OciRegistryClient;
@@ -63,6 +64,10 @@ struct DaemonArgs {
     /// Client CA certificate PEM path to enforce mutual TLS (mTLS)
     #[arg(long)]
     tls_ca: Option<PathBuf>,
+
+    /// Optional Prometheus HTTP metrics bind address (e.g. 127.0.0.1:9100)
+    #[arg(long)]
+    metrics_listen: Option<SocketAddr>,
 }
 
 #[tokio::main]
@@ -106,6 +111,14 @@ async fn run_daemon(args: DaemonArgs) -> Result<(), Box<dyn std::error::Error>> 
     let link_manager = Arc::new(LinkManager::new(
         link_store, node_store, net_store, net_ops, id_gen,
     ));
+
+    let _metrics_handle = if let Some(metrics_addr) = args.metrics_listen {
+        let (bound, handle) = spawn_metrics_server(metrics_addr, Arc::clone(&node_manager)).await?;
+        eprintln!("rusckerd metrics listening on http://{bound}/metrics");
+        Some(handle)
+    } else {
+        None
+    };
 
     let node_service = NodeServiceServer::new(NodeGrpcService::new(node_manager));
     let image_service = ImageServiceServer::new(
