@@ -403,6 +403,7 @@ mod tests {
                 image: Some("base:v1".into()),
                 overlay_mounted: true,
                 limits: Default::default(),
+                security: Default::default(),
                 command: vec!["/bin/sh".into()],
                 env: vec!["K=V".into()],
                 workdir: "/app".into(),

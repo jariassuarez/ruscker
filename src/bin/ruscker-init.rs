@@ -144,7 +144,8 @@ fn init_child_and_exec(spec: &SpawnSpec) -> Result<(), String> {
         let _ = dup2(null_fd, 2);
     }
 
-    apply_security_profile(&SecurityProfile::default()).map_err(|e| e.to_string())?;
+    let sec_profile = SecurityProfile::from_options(&spec.security).map_err(|e| e.to_string())?;
+    apply_security_profile(&sec_profile).map_err(|e| e.to_string())?;
     exec_command(&spec.command, &spec.env)
 }
 

@@ -28,7 +28,8 @@ use ruscker::proto::v1::{
     ImportImageRequest, LinkImpairment, LinkKind, ListImagesRequest, ListLinksRequest,
     ListNetworksRequest, ListNodesRequest, ListVolumesRequest, NodeStatus, PullImageRequest,
     RemoveImageRequest, RemoveNetworkRequest, RemoveNodeRequest, RemoveVolumeRequest,
-    ResourceLimits, StartNodeRequest, StopNodeRequest, StreamLogsRequest, UpdateLinkRequest,
+    ResourceLimits, SecurityOptions, StartNodeRequest, StopNodeRequest, StreamLogsRequest,
+    UpdateLinkRequest,
 };
 
 #[tokio::main]
@@ -112,6 +113,14 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                 },
             );
 
+            let security =
+                (!args.cap_add.is_empty() || !args.cap_drop.is_empty() || args.seccomp_unconfined)
+                    .then_some(SecurityOptions {
+                        cap_add: args.cap_add,
+                        cap_drop: args.cap_drop,
+                        seccomp_unconfined: args.seccomp_unconfined,
+                    });
+
             let created = client
                 .create_node(CreateNodeRequest {
                     name,
@@ -126,6 +135,7 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                     workdir: args.workdir.unwrap_or_default(),
                     mounts,
                     limits,
+                    security,
                 })
                 .await?
                 .into_inner();
@@ -179,6 +189,7 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                     workdir: workdir.clone(),
                     mounts: Vec::new(),
                     limits,
+                    security: None,
                 })
                 .collect();
 
@@ -838,6 +849,7 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                             workdir: node_cfg.workdir.clone().unwrap_or_default(),
                             mounts: Vec::new(),
                             limits,
+                            security: None,
                         })
                         .await?
                         .into_inner();

@@ -10,6 +10,7 @@ use crate::domain::node::{CreateNodeSpec, NodeManager};
 use crate::domain::ports::{
     BindMountSpec, IdGenerator, NodeRecord, NodeStatus as DomainNodeStatus, NodeStore, RuntimeOps,
 };
+use crate::domain::security::SecurityOptions as DomainSecurityOptions;
 use crate::grpc::map_domain_error;
 use crate::proto::v1::node_service_server::NodeService;
 use crate::proto::v1::{
@@ -49,40 +50,7 @@ where
         &self,
         request: Request<CreateNodeRequest>,
     ) -> Result<Response<CreateNodeResponse>, Status> {
-        let req = request.into_inner();
-        let limits = req
-            .limits
-            .map(|l| DomainResourceLimits {
-                memory_bytes: (l.memory_bytes > 0).then_some(l.memory_bytes),
-                cpu_quota_us: (l.cpu_quota_us > 0).then_some(l.cpu_quota_us),
-                cpu_period_us: if l.cpu_period_us > 0 {
-                    l.cpu_period_us
-                } else {
-                    DEFAULT_CPU_PERIOD_US
-                },
-                pids_limit: (l.pids_limit > 0).then_some(l.pids_limit),
-            })
-            .unwrap_or_default();
-
-        let spec = CreateNodeSpec {
-            name: req.name,
-            hostname: (!req.hostname.is_empty()).then_some(req.hostname),
-            rootfs: PathBuf::from(req.rootfs),
-            image: (!req.image.is_empty()).then_some(req.image),
-            command: req.command,
-            env: req.env,
-            workdir: (!req.workdir.is_empty()).then(|| PathBuf::from(req.workdir)),
-            mounts: req
-                .mounts
-                .into_iter()
-                .map(|m| BindMountSpec {
-                    source: PathBuf::from(m.source),
-                    target: PathBuf::from(m.target),
-                    read_only: m.read_only,
-                })
-                .collect(),
-            limits,
-        };
+        let spec = create_node_req_to_spec(request.into_inner());
 
         let mgr = Arc::clone(&self.manager);
         let record = tokio::task::spawn_blocking(move || mgr.create_node(spec))
@@ -707,6 +675,15 @@ fn create_node_req_to_spec(req: CreateNodeRequest) -> CreateNodeSpec {
         })
         .unwrap_or_default();
 
+    let security = req
+        .security
+        .map(|s| DomainSecurityOptions {
+            cap_add: s.cap_add,
+            cap_drop: s.cap_drop,
+            seccomp_unconfined: s.seccomp_unconfined,
+        })
+        .unwrap_or_default();
+
     CreateNodeSpec {
         name: req.name,
         hostname: (!req.hostname.is_empty()).then_some(req.hostname),
@@ -725,6 +702,7 @@ fn create_node_req_to_spec(req: CreateNodeRequest) -> CreateNodeSpec {
             })
             .collect(),
         limits,
+        security,
     }
 }
 
@@ -786,6 +764,7 @@ mod tests {
                 workdir: "/".into(),
                 mounts: vec![],
                 limits: None,
+                security: None,
             }))
             .await
             .unwrap()
@@ -863,6 +842,7 @@ mod tests {
                 workdir: String::new(),
                 mounts: vec![],
                 limits: None,
+                security: None,
             }))
             .await
             .unwrap_err();
@@ -896,6 +876,7 @@ mod tests {
                         workdir: String::new(),
                         mounts: vec![],
                         limits: None,
+                        security: None,
                     },
                     CreateNodeRequest {
                         name: "n2".into(),
@@ -907,6 +888,7 @@ mod tests {
                         workdir: String::new(),
                         mounts: vec![],
                         limits: None,
+                        security: None,
                     },
                 ],
             }))
