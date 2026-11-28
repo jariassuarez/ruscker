@@ -2,7 +2,7 @@
 
 **ruscker** is a minimal, spec-driven Linux container runtime written in Rust on top of Linux kernel primitives (`unshare`/`setns` namespaces, `pivot_root`, `overlayfs`, `rtnetlink` bridges and direct container-to-container `veth` links, `cgroups v2`, capability dropping, `PR_SET_NO_NEW_PRIVS`, and classic BPF `seccomp`), controlled via a versioned **gRPC (`tonic`/Protobuf)** API.
 
-> **Status:** `v0.2.0` — Phases 0–6 plus NAT/DNAT port forwarding, OCI registry `pull`, declarative YAML topologies, TLS/mTLS, `tc netem` link impairment, batch gRPC/CLI commands, and daemon startup reconciliation.
+> **Status:** `v0.3.0` — Phases 0–6 plus NAT/DNAT, embedded bridge UDP DNS, OCI `pull`, declarative YAML topologies (`up|down|status|exec` + YAML `netem`), TLS/mTLS, `tc netem` impairment, parallel batch gRPC/CLI commands, live `cgroups v2` `stats`, and systemd/startup reconciliation.
 
 ---
 
@@ -74,12 +74,13 @@ sudo ./target/release/rusckerd --socket /tmp/rusckerd.sock --root /tmp/ruscker-s
 
 ### Running Tests
 ```bash
-# Fast unprivileged unit test suite (50 tests)
+# Fast unprivileged unit test suite (54 tests)
 cargo test
 
-# Privileged Linux kernel integration suite (6 tests, Phases 1–6)
-cargo test --test integration --no-run
-sudo <printed-integration-binary-path> --ignored --nocapture --test-threads=1
+# Privileged Linux kernel integration suite (11 tests)
+BIN=$(cargo test --test integration --no-run --message-format=json \
+  | python3 -c "import sys,json; print([json.loads(l)['executable'] for l in sys.stdin if json.loads(l).get('target',{}).get('name')=='integration' and json.loads(l).get('executable')][0])")
+sudo "$BIN" --ignored --nocapture --test-threads=1
 ```
 
 ---

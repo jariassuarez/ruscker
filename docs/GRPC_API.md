@@ -37,7 +37,10 @@ All services translate typed `DomainError` variants into standard gRPC status co
 | `ExecStream` | Bi-di | `stream ExecStreamInput` → `stream ExecStreamOutput` | Interactive command execution. First client message **must** be `ExecStart`; subsequent messages carry `stdin` bytes. Server streams `stdout`/`stderr` chunks and terminates with `exit_code`. |
 | `StreamLogs` | Server | `StreamLogsRequest` → `stream LogChunk` | Streams captured `stdout.log` / `stderr.log` chunks (`is_stderr` flag). When `follow=true`, tails live output until the node stops. |
 | `BatchCreateNodes` | Unary | `BatchCreateNodesRequest` → `BatchCreateNodesResponse` | Creates (and optionally starts when `start=true`) multiple nodes in one request, returning per-item results (`node_id`, `name`, `pid`, `error`). |
-| `BatchExec` | Unary | `BatchExecRequest` → `BatchExecResponse` | Executes one or many commands across one or many running nodes, returning per-`(node, command)` results (`exit_code`, `stdout`, `stderr`, `error`). |
+| `BatchExec` | Unary | `BatchExecRequest` → `BatchExecResponse` | Executes one or many commands concurrently across one or many running nodes (preserving input order), returning per-`(node, command)` results. |
+| `BatchStopNodes` | Unary | `BatchStopNodesRequest` → `BatchStopNodesResponse` | Stops multiple nodes in one request, returning per-node action results. |
+| `BatchRemoveNodes` | Unary | `BatchRemoveNodesRequest` → `BatchRemoveNodesResponse` | Removes multiple nodes in one request (supports `force=true`), returning per-node action results. |
+| `GetNodeStats` | Unary | `GetNodeStatsRequest` → `GetNodeStatsResponse` | Reads live `cgroups v2` memory, CPU (`usage_usec`), and PID usage for a specific node or all running nodes. |
 
 ### `NodeStatus` Enum
 `NODE_STATUS_UNSPECIFIED (0)`, `NODE_STATUS_CREATED (1)`, `NODE_STATUS_RUNNING (2)`, `NODE_STATUS_STOPPED (3)`, `NODE_STATUS_FAILED (4)`.
@@ -76,6 +79,7 @@ All services translate typed `DomainError` variants into standard gRPC status co
 | `ListLinks` | Unary | `ListLinksRequest` → `ListLinksResponse` | Lists all active links (optionally filtered by `node_id` or node name), including any active `netem` impairment profile. |
 | `UpdateLink` | Unary | `UpdateLinkRequest` → `UpdateLinkResponse` | Applies or clears `tc netem` link impairment (`delay_ms`, `jitter_ms`, `loss_pct`, `rate_kbps`) on an existing link. |
 | `BatchCreateLinks` | Unary | `BatchCreateLinksRequest` → `BatchCreateLinksResponse` | Creates multiple direct P2P `veth` links in a single RPC, returning per-item results (`link_id`, `error`). |
+| `BatchDeleteLinks` | Unary | `BatchDeleteLinksRequest` → `BatchDeleteLinksResponse` | Deletes multiple links in a single RPC, returning per-link action results. |
 
 ### `LinkKind` Enum
 `LINK_KIND_UNSPECIFIED (0)`, `LINK_KIND_P2P_VETH (1)`, `LINK_KIND_BRIDGE (2)`.

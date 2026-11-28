@@ -140,6 +140,8 @@ ruscker ps -a              # All nodes (Created, Running, Stopped, Failed)
 
 ruscker logs worker-1      # Dump captured stdout/stderr logs
 ruscker logs -f worker-1   # Follow live log output
+ruscker stats              # Live cgroups v2 memory, CPU, and PID usage for running nodes
+ruscker stats worker-1     # Live stats for a specific node
 
 # Unary exec (captures stdout/stderr/exit code)
 ruscker exec worker-1 /bin/hostname
@@ -204,14 +206,16 @@ ruscker link impair "$LINK_ID" --delay-ms 40 --jitter-ms 5 --loss 1.5 --rate-kbi
 ruscker link impair "$LINK_ID"
 ```
 
-### Option D: Declarative Multi-Node Topologies (`topo up|down`)
-Describe bridges, nodes, port forwards, and P2P links in a single YAML file (see [`examples/lab-mesh.yaml`](../examples/lab-mesh.yaml)):
+### Option D: Declarative Multi-Node Topologies (`topo up|down|status|exec`)
+Describe bridges, nodes, port forwards, P2P links, and optional per-link `netem` impairment in a single YAML file (see [`examples/lab-mesh.yaml`](../examples/lab-mesh.yaml)):
 ```bash
 ruscker topo up examples/lab-mesh.yaml
+ruscker topo status examples/lab-mesh.yaml
+ruscker topo exec examples/lab-mesh.yaml --cmd "hostname"
 ruscker topo down examples/lab-mesh.yaml
 ```
 
-### Option E: Batch Operations (Create Many Nodes, Exec Many, Create Many Links)
+### Option E: Batch Operations (Create, Exec, Stop, Remove Many)
 ```bash
 # Create and start multiple nodes in a single RPC (pass --no-start to only create)
 ruscker create-many --names r1,r2,r3 --image alpine:latest /bin/sleep 3600
@@ -221,8 +225,13 @@ ruscker link create-many \
   --spec r1:eth1=10.10.12.1/30--r2:eth1=10.10.12.2/30 \
   --spec r2:eth2=10.10.23.1/30--r3:eth1=10.10.23.2/30
 
-# Execute one or many commands across one or many running nodes
+# Execute one or many commands concurrently across one or many running nodes
 ruscker exec-many --nodes r1,r2,r3 --cmd "hostname" --cmd "ip -o addr show"
+
+# Batch teardown
+ruscker link rm-many --ids <link_id_1>,<link_id_2>
+ruscker stop-many --nodes r1,r2,r3 -t 1
+ruscker rm-many --nodes r1,r2,r3
 ```
 
 ---
