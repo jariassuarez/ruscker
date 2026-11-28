@@ -899,3 +899,637 @@ fn phase6_security_hardening_no_new_privs_caps_seccomp() {
 
     let _ = fs::remove_dir_all(&test_dir);
 }
+
+#[test]
+#[ignore = "requires root: sudo -E cargo test --test integration -- --ignored"]
+fn v020_batch_nodes_links_and_exec() {
+    let tarball = find_alpine_tarball();
+    let test_dir = std::env::temp_dir().join(format!("ruscker-batch-{}", std::process::id()));
+    let state_root = test_dir.join("state");
+    let socket = test_dir.join("rusckerd.sock");
+
+    let _ = fs::remove_dir_all(&test_dir);
+    fs::create_dir_all(&state_root).expect("create state dir");
+
+    let daemon_bin = PathBuf::from(env!("CARGO_BIN_EXE_rusckerd"));
+    let cli_bin = PathBuf::from(env!("CARGO_BIN_EXE_ruscker"));
+    let init_bin = PathBuf::from(env!("CARGO_BIN_EXE_ruscker-init"));
+
+    let _daemon = ChildGuard(
+        Command::new(&daemon_bin)
+            .env("RUSCKER_INIT_BIN", &init_bin)
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--root")
+            .arg(&state_root)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("spawn rusckerd"),
+    );
+
+    wait_for_socket(&socket, Duration::from_secs(5));
+    let endpoint = format!("unix://{}", socket.display());
+
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "image", "import"])
+        .arg(&tarball)
+        .arg("alpine:batch")
+        .status()
+        .expect("image import")
+        .success());
+
+    // 1. Batch create & start 3 nodes in a single RPC
+    let create_out = Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "create-many",
+            "--names",
+            "b1,b2,b3",
+            "--image",
+            "alpine:batch",
+            "/bin/sleep",
+            "60",
+        ])
+        .output()
+        .expect("create-many");
+    assert!(
+        create_out.status.success(),
+        "create-many failed: {}",
+        String::from_utf8_lossy(&create_out.stderr)
+    );
+
+    // 2. Batch create 2 P2P links in a single RPC
+    let links_out = Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "link",
+            "create-many",
+            "--spec",
+            "b1:eth1=10.77.12.1/30--b2:eth1=10.77.12.2/30",
+            "--spec",
+            "b2:eth2=10.77.23.1/30--b3:eth1=10.77.23.2/30",
+        ])
+        .output()
+        .expect("link create-many");
+    assert!(
+        links_out.status.success(),
+        "link create-many failed: {}",
+        String::from_utf8_lossy(&links_out.stderr)
+    );
+
+    // 3. Batch exec multiple commands across all 3 nodes
+    let exec_out = Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "exec-many",
+            "--nodes",
+            "b1,b2,b3",
+            "--cmd",
+            "hostname",
+            "--cmd",
+            "ip -br addr",
+        ])
+        .output()
+        .expect("exec-many");
+    assert!(
+        exec_out.status.success(),
+        "exec-many failed: {}",
+        String::from_utf8_lossy(&exec_out.stderr)
+    );
+    let exec_stdout = String::from_utf8_lossy(&exec_out.stdout);
+    for expected in ["b1", "b2", "b3", "10.77.12.1/30", "10.77.23.2/30"] {
+        assert!(
+            exec_stdout.contains(expected),
+            "expected '{expected}' in exec-many output:\n{exec_stdout}"
+        );
+    }
+
+    // 4. Verify live packet forwarding across both P2P links
+    for (src, dst) in [("b1", "10.77.12.2"), ("b2", "10.77.23.2")] {
+        let ping = Command::new(&cli_bin)
+            .args([
+                "--endpoint",
+                &endpoint,
+                "exec",
+                src,
+                "/bin/ping",
+                "-c",
+                "1",
+                "-W",
+                "2",
+                dst,
+            ])
+            .output()
+            .expect("ping");
+        assert!(
+            ping.status.success(),
+            "ping {src} -> {dst} failed: {}",
+            String::from_utf8_lossy(&ping.stderr)
+        );
+    }
+
+    // Cleanup
+    for name in ["b1", "b2", "b3"] {
+        assert!(Command::new(&cli_bin)
+            .args(["--endpoint", &endpoint, "stop", "-t", "1", name])
+            .status()
+            .expect("stop")
+            .success());
+        assert!(Command::new(&cli_bin)
+            .args(["--endpoint", &endpoint, "rm", name])
+            .status()
+            .expect("rm")
+            .success());
+    }
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "image", "rm", "alpine:batch"])
+        .status()
+        .expect("image rm")
+        .success());
+
+    let _ = fs::remove_dir_all(&test_dir);
+}
+
+#[test]
+#[ignore = "requires root: sudo -E cargo test --test integration -- --ignored"]
+fn v020_netem_link_impairment() {
+    let tarball = find_alpine_tarball();
+    let test_dir = std::env::temp_dir().join(format!("ruscker-netem-{}", std::process::id()));
+    let state_root = test_dir.join("state");
+    let socket = test_dir.join("rusckerd.sock");
+
+    let _ = fs::remove_dir_all(&test_dir);
+    fs::create_dir_all(&state_root).expect("create state dir");
+
+    let daemon_bin = PathBuf::from(env!("CARGO_BIN_EXE_rusckerd"));
+    let cli_bin = PathBuf::from(env!("CARGO_BIN_EXE_ruscker"));
+    let init_bin = PathBuf::from(env!("CARGO_BIN_EXE_ruscker-init"));
+
+    let _daemon = ChildGuard(
+        Command::new(&daemon_bin)
+            .env("RUSCKER_INIT_BIN", &init_bin)
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--root")
+            .arg(&state_root)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("spawn rusckerd"),
+    );
+
+    wait_for_socket(&socket, Duration::from_secs(5));
+    let endpoint = format!("unix://{}", socket.display());
+
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "image", "import"])
+        .arg(&tarball)
+        .arg("alpine:netem")
+        .status()
+        .expect("image import")
+        .success());
+
+    assert!(Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "create-many",
+            "--names",
+            "imp-a,imp-b",
+            "--image",
+            "alpine:netem",
+            "/bin/sleep",
+            "60",
+        ])
+        .status()
+        .expect("create-many")
+        .success());
+
+    let link_out = Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "link",
+            "create",
+            "imp-a:eth1",
+            "imp-b:eth1",
+            "--ip-a",
+            "10.88.0.1/30",
+            "--ip-b",
+            "10.88.0.2/30",
+        ])
+        .output()
+        .expect("link create");
+    assert!(link_out.status.success());
+    let link_id = String::from_utf8_lossy(&link_out.stdout).trim().to_string();
+
+    // Apply 30ms one-way delay + 5ms jitter + 10 Mbit/s rate limit
+    let impair_out = Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "link",
+            "impair",
+            &link_id,
+            "--delay-ms",
+            "30",
+            "--jitter-ms",
+            "5",
+            "--rate-kbit",
+            "10000",
+        ])
+        .output()
+        .expect("link impair");
+    assert!(
+        impair_out.status.success(),
+        "link impair failed: {}",
+        String::from_utf8_lossy(&impair_out.stderr)
+    );
+
+    // Ping should succeed with delay active
+    let ping_impaired = Command::new(&cli_bin)
+        .args([
+            "--endpoint",
+            &endpoint,
+            "exec",
+            "imp-a",
+            "/bin/ping",
+            "-c",
+            "1",
+            "-W",
+            "2",
+            "10.88.0.2",
+        ])
+        .output()
+        .expect("ping impaired");
+    assert!(
+        ping_impaired.status.success(),
+        "impaired ping failed: {}",
+        String::from_utf8_lossy(&ping_impaired.stderr)
+    );
+
+    // Clear impairment (all defaults = 0)
+    let clear_out = Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "link", "impair", &link_id])
+        .output()
+        .expect("clear impair");
+    assert!(
+        clear_out.status.success(),
+        "clear impair failed: {}",
+        String::from_utf8_lossy(&clear_out.stderr)
+    );
+
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "link", "rm", &link_id])
+        .status()
+        .expect("link rm")
+        .success());
+    for name in ["imp-a", "imp-b"] {
+        assert!(Command::new(&cli_bin)
+            .args(["--endpoint", &endpoint, "stop", "-t", "1", name])
+            .status()
+            .expect("stop")
+            .success());
+        assert!(Command::new(&cli_bin)
+            .args(["--endpoint", &endpoint, "rm", name])
+            .status()
+            .expect("rm")
+            .success());
+    }
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "image", "rm", "alpine:netem"])
+        .status()
+        .expect("image rm")
+        .success());
+
+    let _ = fs::remove_dir_all(&test_dir);
+}
+
+#[test]
+#[ignore = "requires root: sudo -E cargo test --test integration -- --ignored"]
+fn v020_topo_up_and_down() {
+    let tarball = find_alpine_tarball();
+    let test_dir = std::env::temp_dir().join(format!("ruscker-topo-{}", std::process::id()));
+    let state_root = test_dir.join("state");
+    let socket = test_dir.join("rusckerd.sock");
+    let topo_file = test_dir.join("topo.yaml");
+
+    let _ = fs::remove_dir_all(&test_dir);
+    fs::create_dir_all(&state_root).expect("create state dir");
+
+    let net_name = format!("tp{}", std::process::id() % 10000);
+    fs::write(
+        &topo_file,
+        format!(
+            "\
+name: int-topo
+networks:
+  {net_name}:
+    subnet: 172.30.0.0/24
+    nat: false
+nodes:
+  t-r1:
+    image: alpine:topo
+    command: [\"/bin/sleep\", \"60\"]
+    networks:
+      - network: {net_name}
+        if_name: eth0
+  t-r2:
+    image: alpine:topo
+    command: [\"/bin/sleep\", \"60\"]
+    networks:
+      - network: {net_name}
+        if_name: eth0
+links:
+  - a: t-r1:eth1
+    b: t-r2:eth1
+    ip_a: 10.66.0.1/30
+    ip_b: 10.66.0.2/30
+"
+        ),
+    )
+    .expect("write topo.yaml");
+
+    let daemon_bin = PathBuf::from(env!("CARGO_BIN_EXE_rusckerd"));
+    let cli_bin = PathBuf::from(env!("CARGO_BIN_EXE_ruscker"));
+    let init_bin = PathBuf::from(env!("CARGO_BIN_EXE_ruscker-init"));
+
+    let _daemon = ChildGuard(
+        Command::new(&daemon_bin)
+            .env("RUSCKER_INIT_BIN", &init_bin)
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--root")
+            .arg(&state_root)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("spawn rusckerd"),
+    );
+
+    wait_for_socket(&socket, Duration::from_secs(5));
+    let endpoint = format!("unix://{}", socket.display());
+
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "image", "import"])
+        .arg(&tarball)
+        .arg("alpine:topo")
+        .status()
+        .expect("image import")
+        .success());
+
+    // 1. Deploy topology
+    let up = Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "topo", "up"])
+        .arg(&topo_file)
+        .output()
+        .expect("topo up");
+    assert!(
+        up.status.success(),
+        "topo up failed: {}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+
+    // 2. Verify P2P connectivity and bridge /etc/hosts hostname resolution
+    for target in ["10.66.0.2", "t-r2"] {
+        let ping = Command::new(&cli_bin)
+            .args([
+                "--endpoint",
+                &endpoint,
+                "exec",
+                "t-r1",
+                "/bin/ping",
+                "-c",
+                "1",
+                "-W",
+                "2",
+                target,
+            ])
+            .output()
+            .expect("topo ping");
+        assert!(
+            ping.status.success(),
+            "topo ping t-r1 -> {target} failed: {}",
+            String::from_utf8_lossy(&ping.stderr)
+        );
+    }
+
+    // 3. Tear down topology
+    let down = Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "topo", "down"])
+        .arg(&topo_file)
+        .output()
+        .expect("topo down");
+    assert!(
+        down.status.success(),
+        "topo down failed: {}",
+        String::from_utf8_lossy(&down.stderr)
+    );
+
+    let ps = Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "ps", "-a"])
+        .output()
+        .expect("ps -a");
+    let ps_out = String::from_utf8_lossy(&ps.stdout);
+    assert!(
+        !ps_out.contains("t-r1") && !ps_out.contains("t-r2"),
+        "expected all topo nodes removed, got:\n{ps_out}"
+    );
+
+    assert!(Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "image", "rm", "alpine:topo"])
+        .status()
+        .expect("image rm")
+        .success());
+
+    let _ = fs::remove_dir_all(&test_dir);
+}
+
+#[test]
+#[ignore = "requires root: sudo -E cargo test --test integration -- --ignored"]
+fn v020_tcp_mtls_grpc_handshake() {
+    use std::net::TcpListener;
+
+    let test_dir = std::env::temp_dir().join(format!("ruscker-mtls-{}", std::process::id()));
+    let state_root = test_dir.join("state");
+    let certs_dir = test_dir.join("certs");
+
+    let _ = fs::remove_dir_all(&test_dir);
+    fs::create_dir_all(&state_root).expect("create state dir");
+    fs::create_dir_all(&certs_dir).expect("create certs dir");
+
+    let ca_key = certs_dir.join("ca.key");
+    let ca_crt = certs_dir.join("ca.pem");
+    let srv_key = certs_dir.join("server.key");
+    let srv_csr = certs_dir.join("server.csr");
+    let srv_crt = certs_dir.join("server.pem");
+    let srv_ext = certs_dir.join("server.ext");
+    let cli_key = certs_dir.join("client.key");
+    let cli_csr = certs_dir.join("client.csr");
+    let cli_crt = certs_dir.join("client.pem");
+
+    fs::write(&srv_ext, "subjectAltName=DNS:localhost,IP:127.0.0.1\n").expect("write ext");
+
+    // Generate ephemeral CA, server cert, and client cert with openssl
+    let run_openssl = |args: &[&str]| {
+        let out = Command::new("openssl")
+            .args(args)
+            .output()
+            .expect("run openssl (must be installed)");
+        assert!(
+            out.status.success(),
+            "openssl {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    run_openssl(&[
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        ca_key.to_str().unwrap(),
+        "-out",
+        ca_crt.to_str().unwrap(),
+        "-days",
+        "1",
+        "-subj",
+        "/CN=ruscker-test-ca",
+    ]);
+    run_openssl(&[
+        "req",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        srv_key.to_str().unwrap(),
+        "-out",
+        srv_csr.to_str().unwrap(),
+        "-subj",
+        "/CN=localhost",
+    ]);
+    run_openssl(&[
+        "x509",
+        "-req",
+        "-in",
+        srv_csr.to_str().unwrap(),
+        "-CA",
+        ca_crt.to_str().unwrap(),
+        "-CAkey",
+        ca_key.to_str().unwrap(),
+        "-CAcreateserial",
+        "-out",
+        srv_crt.to_str().unwrap(),
+        "-days",
+        "1",
+        "-extfile",
+        srv_ext.to_str().unwrap(),
+    ]);
+    run_openssl(&[
+        "req",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        cli_key.to_str().unwrap(),
+        "-out",
+        cli_csr.to_str().unwrap(),
+        "-subj",
+        "/CN=ruscker-client",
+    ]);
+    run_openssl(&[
+        "x509",
+        "-req",
+        "-in",
+        cli_csr.to_str().unwrap(),
+        "-CA",
+        ca_crt.to_str().unwrap(),
+        "-CAkey",
+        ca_key.to_str().unwrap(),
+        "-CAcreateserial",
+        "-out",
+        cli_crt.to_str().unwrap(),
+        "-days",
+        "1",
+    ]);
+
+    // Pick a free localhost TCP port
+    let port = {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind free port");
+        listener.local_addr().unwrap().port()
+    };
+    let listen_addr = format!("127.0.0.1:{port}");
+
+    let daemon_bin = PathBuf::from(env!("CARGO_BIN_EXE_rusckerd"));
+    let cli_bin = PathBuf::from(env!("CARGO_BIN_EXE_ruscker"));
+    let init_bin = PathBuf::from(env!("CARGO_BIN_EXE_ruscker-init"));
+
+    let _daemon = ChildGuard(
+        Command::new(&daemon_bin)
+            .env("RUSCKER_INIT_BIN", &init_bin)
+            .args(["--listen", &listen_addr])
+            .arg("--root")
+            .arg(&state_root)
+            .arg("--tls-cert")
+            .arg(&srv_crt)
+            .arg("--tls-key")
+            .arg(&srv_key)
+            .arg("--tls-ca")
+            .arg(&ca_crt)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("spawn rusckerd with mTLS"),
+    );
+
+    // Wait for TCP listener to come up
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if std::net::TcpStream::connect(&listen_addr).is_ok() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    let endpoint = format!("https://{listen_addr}");
+
+    // 1. Authenticated mTLS client succeeds
+    let ok_out = Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "--tls-domain", "localhost"])
+        .arg("--tls-ca")
+        .arg(&ca_crt)
+        .arg("--tls-cert")
+        .arg(&cli_crt)
+        .arg("--tls-key")
+        .arg(&cli_key)
+        .arg("ps")
+        .output()
+        .expect("mTLS ps");
+    assert!(
+        ok_out.status.success(),
+        "mTLS ps failed: {}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+
+    // 2. Client without client certificate must be rejected by mTLS server
+    let unauth_out = Command::new(&cli_bin)
+        .args(["--endpoint", &endpoint, "--tls-domain", "localhost"])
+        .arg("--tls-ca")
+        .arg(&ca_crt)
+        .arg("ps")
+        .output()
+        .expect("unauthenticated TLS ps");
+    assert!(
+        !unauth_out.status.success(),
+        "mTLS server must reject client without client certificate"
+    );
+
+    let _ = fs::remove_dir_all(&test_dir);
+}
