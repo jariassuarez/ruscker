@@ -7,6 +7,7 @@ pub mod cgroup;
 pub mod dns;
 pub mod id;
 pub mod image_store;
+pub mod metrics;
 pub mod net_store;
 pub mod network;
 pub mod nftables;
