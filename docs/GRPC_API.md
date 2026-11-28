@@ -77,10 +77,11 @@ All services translate typed `DomainError` variants into standard gRPC status co
 | `CreateLink` | Unary | `CreateLinkRequest` → `CreateLinkResponse` | Creates a **direct point-to-point `veth` pair** between two distinct running nodes (`node_a:if_a` ↔ `node_b:if_b`) with optional `ip_a`, `ip_b` (CIDR), and `mtu`. |
 | `AttachBridge` | Unary | `AttachBridgeRequest` → `AttachBridgeResponse` | Allocates the next IPv4 lease from `network_name`, creates a `veth` pair attached to the host bridge, moves peer into `node_id` as `if_name` (default `eth0`), configures IP + default route, syncs `/etc/hosts`, and installs any requested `ports` (`nftables` DNAT). |
 | `DeleteLink` | Unary | `DeleteLinkRequest` → `DeleteLinkResponse` | Removes the kernel `veth` interface (automatically destroying its peer), removes DNAT rules, releases any IPAM lease, and deletes link metadata. |
-| `ListLinks` | Unary | `ListLinksRequest` → `ListLinksResponse` | Lists all active links (optionally filtered by `node_id` or node name), including any active `netem` impairment profile. |
-| `UpdateLink` | Unary | `UpdateLinkRequest` → `UpdateLinkResponse` | Applies or clears `tc netem` link impairment (`delay_ms`, `jitter_ms`, `loss_pct`, `rate_kbps`) on an existing link. |
+| `ListLinks` | Unary | `ListLinksRequest` → `ListLinksResponse` | Lists all active links (optionally filtered by `node_id` or node name), including any active per-end `impairment_a` / `impairment_b` profiles. |
+| `UpdateLink` | Unary | `UpdateLinkRequest` → `UpdateLinkResponse` | Applies or clears `tc netem` link impairment (`delay_ms`, `jitter_ms`, `loss_percent`, `rate_kbit`) on an existing link. Supports a shared `impairment` fallback and optional per-direction overrides (`impairment_a` for `if_a`, `impairment_b` for `if_b`). |
 | `BatchCreateLinks` | Unary | `BatchCreateLinksRequest` → `BatchCreateLinksResponse` | Creates multiple direct P2P `veth` links in a single RPC, returning per-item results (`link_id`, `error`). |
 | `BatchDeleteLinks` | Unary | `BatchDeleteLinksRequest` → `BatchDeleteLinksResponse` | Deletes multiple links in a single RPC, returning per-link action results. |
+| `BatchUpdateLinks` | Unary | `BatchUpdateLinksRequest` → `BatchUpdateLinksResponse` | Updates `tc netem` impairment (symmetric or per-direction) for multiple links under a single link-update lock, preserving request order and reporting per-link errors without aborting the batch. Rejects empty requests with `INVALID_ARGUMENT`; Tonic's default 4 MiB message limit comfortably accommodates thousands of link updates per request. |
 
 ### `LinkKind` Enum
 `LINK_KIND_UNSPECIFIED (0)`, `LINK_KIND_P2P_VETH (1)`, `LINK_KIND_BRIDGE (2)`.

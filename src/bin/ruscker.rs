@@ -788,6 +788,8 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                                 loss_percent,
                                 rate_kbit,
                             }),
+                            impairment_a: None,
+                            impairment_b: None,
                         })
                         .await?
                         .into_inner();
@@ -912,6 +914,8 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                                             loss_percent: netem.loss_percent,
                                             rate_kbit: netem.rate_kbit,
                                         }),
+                                        impairment_a: None,
+                                        impairment_b: None,
                                     })
                                     .await?;
                                 println!(

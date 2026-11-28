@@ -148,17 +148,11 @@ impl JsonLinkStore {
     fn path_for(&self, link_id: &str) -> PathBuf {
         self.dir.join(format!("{link_id}.json"))
     }
-}
 
-impl LinkStore for JsonLinkStore {
-    fn insert(&self, link: LinkRecord) -> DomainResult<()> {
-        let _guard = self
-            .lock
-            .lock()
-            .map_err(|e| DomainError::System(e.to_string()))?;
+    fn write_atomic(&self, link: &LinkRecord) -> DomainResult<()> {
         let tmp = self.dir.join(format!(".{}.json.tmp", link.link_id));
         let final_path = self.path_for(&link.link_id);
-        let payload = serde_json::to_vec_pretty(&link)
+        let payload = serde_json::to_vec_pretty(link)
             .map_err(|e| DomainError::System(format!("serialize link: {e}")))?;
         let mut f = File::create(&tmp)
             .map_err(|e| DomainError::System(format!("create temp link file: {e}")))?;
@@ -169,6 +163,16 @@ impl LinkStore for JsonLinkStore {
         fs::rename(&tmp, &final_path)
             .map_err(|e| DomainError::System(format!("commit link file: {e}")))?;
         Ok(())
+    }
+}
+
+impl LinkStore for JsonLinkStore {
+    fn insert(&self, link: LinkRecord) -> DomainResult<()> {
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|e| DomainError::System(e.to_string()))?;
+        self.write_atomic(&link)
     }
 
     fn get(&self, link_id: &str) -> DomainResult<LinkRecord> {
@@ -184,6 +188,20 @@ impl LinkStore for JsonLinkStore {
             fs::read(&path).map_err(|e| DomainError::System(format!("read link file: {e}")))?;
         serde_json::from_slice(&bytes)
             .map_err(|e| DomainError::System(format!("corrupt link file: {e}")))
+    }
+
+    fn update(&self, link: LinkRecord) -> DomainResult<()> {
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|e| DomainError::System(e.to_string()))?;
+        if !self.path_for(&link.link_id).is_file() {
+            return Err(DomainError::NotFound(format!(
+                "link '{}' not found",
+                link.link_id
+            )));
+        }
+        self.write_atomic(&link)
     }
 
     fn remove(&self, link_id: &str) -> DomainResult<()> {
