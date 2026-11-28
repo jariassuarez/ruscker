@@ -124,7 +124,8 @@ async fn run_daemon(args: DaemonArgs) -> Result<(), Box<dyn std::error::Error>> 
     let image_service = ImageServiceServer::new(
         ImageGrpcService::new(image_manager)
             .with_builder(image_store, build_ops)
-            .with_registry(registry_ops),
+            .with_registry(registry_ops)
+            .with_state_root(args.root.clone()),
     );
     let network_service = NetworkServiceServer::new(NetworkGrpcService::new(network_manager));
     let link_service = LinkServiceServer::new(LinkGrpcService::new(link_manager));

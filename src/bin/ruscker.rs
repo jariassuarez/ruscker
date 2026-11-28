@@ -21,9 +21,9 @@ use ruscker::proto::v1::node_service_client::NodeServiceClient;
 use ruscker::proto::v1::{
     exec_stream_input, exec_stream_output, AttachBridgeRequest, BatchCommand,
     BatchCreateLinksRequest, BatchCreateNodesRequest, BatchDeleteLinksRequest, BatchExecRequest,
-    BatchRemoveNodesRequest, BatchStopNodesRequest, BuildImageRequest, CreateLinkRequest,
-    CreateNetworkRequest, CreateNodeRequest, DeleteLinkRequest, ExecRequest, ExecStart,
-    ExecStreamInput, GetNodeStatsRequest, ImportImageRequest, LinkImpairment, LinkKind,
+    BatchRemoveNodesRequest, BatchStopNodesRequest, BuildImageRequest, CommitNodeRequest,
+    CreateLinkRequest, CreateNetworkRequest, CreateNodeRequest, DeleteLinkRequest, ExecRequest,
+    ExecStart, ExecStreamInput, GetNodeStatsRequest, ImportImageRequest, LinkImpairment, LinkKind,
     ListImagesRequest, ListLinksRequest, ListNetworksRequest, ListNodesRequest, NodeStatus,
     PullImageRequest, RemoveImageRequest, RemoveNetworkRequest, RemoveNodeRequest, ResourceLimits,
     StartNodeRequest, StopNodeRequest, StreamLogsRequest, UpdateLinkRequest,
@@ -558,6 +558,25 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                         );
                     }
                 }
+            }
+            Ok(0)
+        }
+        Commands::Commit(args) => {
+            let mut client = ImageServiceClient::new(channel);
+            let res = client
+                .commit_node(CommitNodeRequest {
+                    node_id: args.node,
+                    reference: args.reference,
+                })
+                .await?
+                .into_inner();
+            if let Some(img) = res.image {
+                println!(
+                    "Committed {}:{} ({} layer(s))",
+                    img.name,
+                    img.tag,
+                    img.layers.len()
+                );
             }
             Ok(0)
         }

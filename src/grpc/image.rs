@@ -11,9 +11,9 @@ use crate::domain::ports::{BuildOps, ImageManifest, ImageStore, NodeStore, Regis
 use crate::grpc::map_domain_error;
 use crate::proto::v1::image_service_server::ImageService;
 use crate::proto::v1::{
-    BuildImageRequest, BuildProgress, ImageSummary, ImportImageRequest, ImportImageResponse,
-    ListImagesRequest, ListImagesResponse, PullImageRequest, PullImageResponse, RemoveImageRequest,
-    RemoveImageResponse,
+    BuildImageRequest, BuildProgress, CommitNodeRequest, CommitNodeResponse, ImageSummary,
+    ImportImageRequest, ImportImageResponse, ListImagesRequest, ListImagesResponse,
+    PullImageRequest, PullImageResponse, RemoveImageRequest, RemoveImageResponse,
 };
 
 pub struct ImageGrpcService<IS, NS> {
@@ -21,6 +21,7 @@ pub struct ImageGrpcService<IS, NS> {
     build_ops: Option<Arc<dyn BuildOps>>,
     registry_ops: Option<Arc<dyn RegistryOps>>,
     image_store: Option<Arc<IS>>,
+    state_root: Option<PathBuf>,
 }
 
 impl<IS, NS> ImageGrpcService<IS, NS> {
@@ -30,6 +31,7 @@ impl<IS, NS> ImageGrpcService<IS, NS> {
             build_ops: None,
             registry_ops: None,
             image_store: None,
+            state_root: None,
         }
     }
 
@@ -41,6 +43,11 @@ impl<IS, NS> ImageGrpcService<IS, NS> {
 
     pub fn with_registry(mut self, registry_ops: Arc<dyn RegistryOps>) -> Self {
         self.registry_ops = Some(registry_ops);
+        self
+    }
+
+    pub fn with_state_root(mut self, state_root: PathBuf) -> Self {
+        self.state_root = Some(state_root);
         self
     }
 }
@@ -188,6 +195,29 @@ where
         });
 
         Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
+    }
+
+    async fn commit_node(
+        &self,
+        request: Request<CommitNodeRequest>,
+    ) -> Result<Response<CommitNodeResponse>, Status> {
+        let req = request.into_inner();
+        let root = self
+            .state_root
+            .clone()
+            .ok_or_else(|| Status::failed_precondition("state root not configured"))?;
+        let mgr = Arc::clone(&self.manager);
+
+        let manifest = tokio::task::spawn_blocking(move || {
+            mgr.commit_node(&req.node_id, &req.reference, &root)
+        })
+        .await
+        .map_err(|e| Status::internal(e.to_string()))?
+        .map_err(map_domain_error)?;
+
+        Ok(Response::new(CommitNodeResponse {
+            image: Some(to_proto_summary(manifest)),
+        }))
     }
 }
 

@@ -135,6 +135,11 @@ pub trait IdGenerator: Send + Sync {
 /// Port for content-addressed image layer & manifest storage.
 pub trait ImageStore: Send + Sync {
     fn import_tarball(&self, tarball: &Path) -> DomainResult<String>;
+    fn import_directory(&self, _dir: &Path) -> DomainResult<String> {
+        Err(crate::domain::error::DomainError::System(
+            "directory layer import not supported".into(),
+        ))
+    }
     fn save_manifest(&self, manifest: ImageManifest) -> DomainResult<()>;
     fn get_manifest(&self, name: &str, tag: &str) -> DomainResult<ImageManifest>;
     fn list_manifests(&self) -> DomainResult<Vec<ImageManifest>>;

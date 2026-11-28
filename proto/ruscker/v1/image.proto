@@ -8,6 +8,7 @@ service ImageService {
   rpc ListImages(ListImagesRequest) returns (ListImagesResponse);
   rpc RemoveImage(RemoveImageRequest) returns (RemoveImageResponse);
   rpc BuildImage(BuildImageRequest) returns (stream BuildProgress);
+  rpc CommitNode(CommitNodeRequest) returns (CommitNodeResponse);
 }
 
 message ImageSummary {
@@ -60,4 +61,13 @@ message BuildProgress {
   string log = 2;
   bool done = 3;
   ImageSummary image = 4;
+}
+
+message CommitNodeRequest {
+  string node_id = 1;
+  string reference = 2;
+}
+
+message CommitNodeResponse {
+  ImageSummary image = 1;
 }

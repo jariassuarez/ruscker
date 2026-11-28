@@ -83,6 +83,43 @@ impl ImageStore for FsImageStore {
         Ok(digest)
     }
 
+    fn import_directory(&self, dir: &Path) -> DomainResult<String> {
+        if !dir.is_dir() {
+            return Err(DomainError::NotFound(format!(
+                "layer directory not found: {}",
+                dir.display()
+            )));
+        }
+        let tmp_tar = self.layers_dir.join(format!(
+            ".commit-{}-{}.tar",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let build_res = (|| -> DomainResult<()> {
+            let file = File::create(&tmp_tar)
+                .map_err(|e| DomainError::System(format!("create commit tar: {e}")))?;
+            let mut builder = tar::Builder::new(file);
+            builder.follow_symlinks(false);
+            builder
+                .append_dir_all(".", dir)
+                .map_err(|e| DomainError::System(format!("pack commit layer: {e}")))?;
+            builder
+                .finish()
+                .map_err(|e| DomainError::System(format!("finish commit tar: {e}")))?;
+            Ok(())
+        })();
+        if let Err(err) = build_res {
+            let _ = fs::remove_file(&tmp_tar);
+            return Err(err);
+        }
+        let res = self.import_tarball(&tmp_tar);
+        let _ = fs::remove_file(&tmp_tar);
+        res
+    }
+
     fn save_manifest(&self, manifest: ImageManifest) -> DomainResult<()> {
         let _guard = self
             .lock
@@ -323,6 +360,67 @@ mod tests {
 
         let err = store.import_tarball(&evil_tar).unwrap_err();
         assert!(matches!(err, DomainError::InvalidConfig(_)));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn commit_node_snapshots_upperdir_into_layered_image() {
+        use std::sync::Arc;
+
+        use crate::domain::image::ImageManager;
+        use crate::domain::node::test_support::InMemoryStore;
+        use crate::domain::ports::{ImageConfig, ImageManifest, NodeRecord, NodeStatus, NodeStore};
+
+        let uid = RandomIdGenerator::new().next_id();
+        let root = std::env::temp_dir().join(format!("ruscker-commit-test-{uid}"));
+        let store = Arc::new(FsImageStore::new(&root).unwrap());
+        let nodes = Arc::new(InMemoryStore::default());
+
+        // Seed base image manifest
+        store
+            .save_manifest(ImageManifest {
+                schema_version: 1,
+                name: "base".into(),
+                tag: "v1".into(),
+                created_at: "0".into(),
+                layers: vec!["sha256:0000".into()],
+                config: ImageConfig::default(),
+            })
+            .unwrap();
+
+        // Populate node's overlayfs upperdir
+        let upper = root.join("containers/node-snap/upper/app");
+        fs::create_dir_all(&upper).unwrap();
+        fs::write(upper.join("state.txt"), "snapshotted\n").unwrap();
+
+        nodes
+            .insert(NodeRecord {
+                node_id: "node-snap".into(),
+                name: "worker".into(),
+                hostname: "worker".into(),
+                rootfs: root.join("containers/node-snap/merged"),
+                image: Some("base:v1".into()),
+                overlay_mounted: true,
+                limits: Default::default(),
+                command: vec!["/bin/sh".into()],
+                env: vec!["K=V".into()],
+                workdir: "/app".into(),
+                mounts: vec![],
+                status: NodeStatus::Stopped,
+                pid: None,
+                exit_code: None,
+            })
+            .unwrap();
+
+        let mgr = ImageManager::new(store.clone(), nodes);
+        let committed = mgr.commit_node("worker", "snap:v1", &root).unwrap();
+        assert_eq!(committed.name, "snap");
+        assert_eq!(committed.tag, "v1");
+        assert_eq!(committed.layers.len(), 2);
+        assert_eq!(committed.layers[0], "sha256:0000");
+        let saved_file = store.layer_path(&committed.layers[1]).join("app/state.txt");
+        assert_eq!(fs::read_to_string(saved_file).unwrap(), "snapshotted\n");
 
         let _ = fs::remove_dir_all(&root);
     }
