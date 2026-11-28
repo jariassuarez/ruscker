@@ -70,7 +70,7 @@ pub struct TopoLinkSpec {
 
 /// Parse and semantically validate a YAML topology file.
 pub fn parse_topology_yaml(yaml: &str) -> DomainResult<TopologySpec> {
-    let spec: TopologySpec = serde_yaml::from_str(yaml)
+    let spec: TopologySpec = serde_yaml_ng::from_str(yaml)
         .map_err(|e| DomainError::InvalidConfig(format!("invalid topology YAML: {e}")))?;
     validate_topology(&spec)?;
     Ok(spec)
