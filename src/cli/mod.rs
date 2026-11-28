@@ -63,6 +63,8 @@ pub enum Commands {
     RmMany(RmManyArgs),
     /// Stream stdout/stderr logs from a node
     Logs(LogsArgs),
+    /// Show live cgroups v2 CPU, memory, and PID usage stats
+    Stats(StatsArgs),
     /// Manage local container images
     Image(ImageArgs),
     /// Build a custom image from a Rusckerfile
@@ -387,6 +389,12 @@ pub struct LogsArgs {
 
     /// Node ID or name
     pub node: String,
+}
+
+#[derive(Debug, Args)]
+pub struct StatsArgs {
+    /// Optional node ID or name (defaults to all running nodes)
+    pub node: Option<String>,
 }
 
 #[derive(Debug, Args)]

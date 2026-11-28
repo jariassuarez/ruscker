@@ -23,10 +23,10 @@ use ruscker::proto::v1::{
     BatchCreateLinksRequest, BatchCreateNodesRequest, BatchDeleteLinksRequest, BatchExecRequest,
     BatchRemoveNodesRequest, BatchStopNodesRequest, BuildImageRequest, CreateLinkRequest,
     CreateNetworkRequest, CreateNodeRequest, DeleteLinkRequest, ExecRequest, ExecStart,
-    ExecStreamInput, ImportImageRequest, LinkImpairment, LinkKind, ListImagesRequest,
-    ListLinksRequest, ListNetworksRequest, ListNodesRequest, NodeStatus, PullImageRequest,
-    RemoveImageRequest, RemoveNetworkRequest, RemoveNodeRequest, ResourceLimits, StartNodeRequest,
-    StopNodeRequest, StreamLogsRequest, UpdateLinkRequest,
+    ExecStreamInput, GetNodeStatsRequest, ImportImageRequest, LinkImpairment, LinkKind,
+    ListImagesRequest, ListLinksRequest, ListNetworksRequest, ListNodesRequest, NodeStatus,
+    PullImageRequest, RemoveImageRequest, RemoveNetworkRequest, RemoveNodeRequest, ResourceLimits,
+    StartNodeRequest, StopNodeRequest, StreamLogsRequest, UpdateLinkRequest,
 };
 
 #[tokio::main]
@@ -358,6 +358,43 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                     io::stdout().write_all(&chunk.data)?;
                     io::stdout().flush()?;
                 }
+            }
+            Ok(0)
+        }
+        Commands::Stats(args) => {
+            let mut client = NodeServiceClient::new(channel);
+            let res = client
+                .get_node_stats(GetNodeStatsRequest {
+                    node_id: args.node.unwrap_or_default(),
+                })
+                .await?
+                .into_inner();
+
+            println!(
+                "{:<14} {:<16} {:<22} {:<14} {:<12}",
+                "NODE ID", "NAME", "MEM USAGE / LIMIT", "CPU (ms)", "PIDS / MAX"
+            );
+            for s in res.stats {
+                let mem_lim = if s.memory_max_bytes > 0 {
+                    format!("{:.1}MiB", s.memory_max_bytes as f64 / (1024.0 * 1024.0))
+                } else {
+                    "unlimited".into()
+                };
+                let mem = format!(
+                    "{:.1}MiB / {}",
+                    s.memory_current_bytes as f64 / (1024.0 * 1024.0),
+                    mem_lim
+                );
+                let cpu_ms = format!("{:.2}", s.cpu_usage_usec as f64 / 1000.0);
+                let pids = if s.pids_max > 0 {
+                    format!("{} / {}", s.pids_current, s.pids_max)
+                } else {
+                    format!("{} / max", s.pids_current)
+                };
+                println!(
+                    "{:<14} {:<16} {:<22} {:<14} {:<12}",
+                    s.node_id, s.name, mem, cpu_ms, pids
+                );
             }
             Ok(0)
         }

@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::domain::cgroup::ResourceLimits;
+use crate::domain::cgroup::{parse_cgroup_u64, parse_cpu_usage_usec, CgroupStats, ResourceLimits};
 use crate::domain::error::{DomainError, DomainResult};
 use crate::domain::ports::CgroupOps;
 
@@ -70,6 +70,21 @@ impl CgroupOps for LinuxCgroupOps {
             }
         }
     }
+
+    fn read_stats(&self, node_id: &str) -> DomainResult<CgroupStats> {
+        let dir = self.node_dir(node_id);
+        if !dir.exists() {
+            return Ok(CgroupStats::default());
+        }
+        let read_str = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_default();
+        Ok(CgroupStats {
+            memory_current_bytes: parse_cgroup_u64(&read_str("memory.current")),
+            memory_max_bytes: parse_cgroup_u64(&read_str("memory.max")),
+            cpu_usage_usec: parse_cpu_usage_usec(&read_str("cpu.stat")),
+            pids_current: parse_cgroup_u64(&read_str("pids.current")),
+            pids_max: parse_cgroup_u64(&read_str("pids.max")),
+        })
+    }
 }
 
 fn map_io_err(op: &str, err: std::io::Error) -> DomainError {
@@ -117,6 +132,21 @@ mod tests {
             fs::read_to_string(dir.join("cgroup.procs")).unwrap(),
             "12345"
         );
+
+        // Simulate kernel-populated telemetry files and verify read_stats
+        fs::write(dir.join("memory.current"), "1048576\n").unwrap();
+        fs::write(dir.join("pids.current"), "3\n").unwrap();
+        fs::write(
+            dir.join("cpu.stat"),
+            "usage_usec 42500\nuser_usec 30000\nsystem_usec 12500\n",
+        )
+        .unwrap();
+        let stats = ops.read_stats("node-cg1").unwrap();
+        assert_eq!(stats.memory_current_bytes, 1_048_576);
+        assert_eq!(stats.memory_max_bytes, 67_108_864);
+        assert_eq!(stats.cpu_usage_usec, 42_500);
+        assert_eq!(stats.pids_current, 3);
+        assert_eq!(stats.pids_max, 16);
 
         ops.remove_cgroup("node-cg1").unwrap();
         assert!(!dir.exists());
