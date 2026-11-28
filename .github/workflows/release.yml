@@ -1,0 +1,50 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-release:
+    name: Build & Publish Linux x86_64 Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release --locked
+
+      - name: Package release archive
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          STAGE="ruscker-${TAG}-x86_64-unknown-linux-gnu"
+          mkdir -p "${STAGE}"
+          cp target/release/rusckerd target/release/ruscker target/release/ruscker-init "${STAGE}/"
+          cp deploy/rusckerd.service README.md "${STAGE}/"
+          tar -czf "${STAGE}.tar.gz" "${STAGE}"
+          sha256sum "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            ruscker-*-x86_64-unknown-linux-gnu.tar.gz
+            ruscker-*-x86_64-unknown-linux-gnu.tar.gz.sha256

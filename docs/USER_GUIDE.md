@@ -199,9 +199,9 @@ ruscker net rm labnet
 ### Option C: Live Link Impairment (`tc netem`)
 Simulate WAN latency, jitter, packet loss, or bandwidth throttling on any P2P or bridge link:
 ```bash
-ruscker link impair "$LINK_ID" --delay-ms 40 --jitter-ms 5 --loss-pct 1.5 --rate-kbps 10000
-# Clear impairment back to lossless wire speed:
-ruscker link impair "$LINK_ID" --clear
+ruscker link impair "$LINK_ID" --delay-ms 40 --jitter-ms 5 --loss 1.5 --rate-kbit 10000
+# Clear impairment back to lossless wire speed (all values default to 0):
+ruscker link impair "$LINK_ID"
 ```
 
 ### Option D: Declarative Multi-Node Topologies (`topo up|down`)
@@ -213,13 +213,13 @@ ruscker topo down examples/lab-mesh.yaml
 
 ### Option E: Batch Operations (Create Many Nodes, Exec Many, Create Many Links)
 ```bash
-# Create and start multiple nodes in a single RPC
-ruscker create-many --names r1,r2,r3 --image alpine:latest --start /bin/sleep 3600
+# Create and start multiple nodes in a single RPC (pass --no-start to only create)
+ruscker create-many --names r1,r2,r3 --image alpine:latest /bin/sleep 3600
 
 # Wire multiple P2P links in a single RPC
 ruscker link create-many \
-  --link r1:eth1=r2:eth1,10.10.12.1/30,10.10.12.2/30 \
-  --link r2:eth2=r3:eth1,10.10.23.1/30,10.10.23.2/30
+  --spec r1:eth1=10.10.12.1/30--r2:eth1=10.10.12.2/30 \
+  --spec r2:eth2=10.10.23.1/30--r3:eth1=10.10.23.2/30
 
 # Execute one or many commands across one or many running nodes
 ruscker exec-many --nodes r1,r2,r3 --cmd "hostname" --cmd "ip -br addr"
