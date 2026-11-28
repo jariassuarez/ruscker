@@ -17,8 +17,9 @@ use crate::proto::v1::{
     BatchExecResult, BatchNodeActionResult, BatchNodeResult, BatchRemoveNodesRequest,
     BatchRemoveNodesResponse, BatchStopNodesRequest, BatchStopNodesResponse, BindMount,
     CreateNodeRequest, CreateNodeResponse, ExecRequest, ExecResponse, ExecStreamInput,
-    ExecStreamOutput, InspectNodeRequest, InspectNodeResponse, ListNodesRequest, ListNodesResponse,
-    LogChunk, NodeStatus as ProtoNodeStatus, NodeSummary, RemoveNodeRequest, RemoveNodeResponse,
+    ExecStreamOutput, GetNodeStatsRequest, GetNodeStatsResponse, InspectNodeRequest,
+    InspectNodeResponse, ListNodesRequest, ListNodesResponse, LogChunk, NodeStats,
+    NodeStatus as ProtoNodeStatus, NodeSummary, RemoveNodeRequest, RemoveNodeResponse,
     ResourceLimits as ProtoResourceLimits, StartNodeRequest, StartNodeResponse, StopNodeRequest,
     StopNodeResponse, StreamLogsRequest,
 };
@@ -659,6 +660,35 @@ where
         .map_err(|e| Status::internal(e.to_string()))?;
 
         Ok(Response::new(BatchRemoveNodesResponse { results }))
+    }
+
+    async fn get_node_stats(
+        &self,
+        request: Request<GetNodeStatsRequest>,
+    ) -> Result<Response<GetNodeStatsResponse>, Status> {
+        let raw_id = request.into_inner().node_id;
+        let filter = (!raw_id.is_empty()).then_some(raw_id);
+        let mgr = Arc::clone(&self.manager);
+
+        let pairs = tokio::task::spawn_blocking(move || mgr.get_node_stats(filter.as_deref()))
+            .await
+            .map_err(|e| Status::internal(e.to_string()))?
+            .map_err(map_domain_error)?;
+
+        let stats = pairs
+            .into_iter()
+            .map(|(node, s)| NodeStats {
+                node_id: node.node_id,
+                name: node.name,
+                memory_current_bytes: s.memory_current_bytes,
+                memory_max_bytes: s.memory_max_bytes,
+                cpu_usage_usec: s.cpu_usage_usec,
+                pids_current: s.pids_current,
+                pids_max: s.pids_max,
+            })
+            .collect();
+
+        Ok(Response::new(GetNodeStatsResponse { stats }))
     }
 }
 

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::cgroup::ResourceLimits;
+use crate::domain::cgroup::{CgroupStats, ResourceLimits};
 use crate::domain::error::DomainResult;
 use crate::domain::ipam::PortMapping;
 use crate::domain::netem::NetemSpec;
@@ -261,10 +261,13 @@ pub trait LinkStore: Send + Sync {
     fn list(&self) -> DomainResult<Vec<LinkRecord>>;
 }
 
-/// Port for `cgroups v2` resource limits per node.
+/// Port for `cgroups v2` resource limits and telemetry per node.
 pub trait CgroupOps: Send + Sync {
     fn apply_limits(&self, node_id: &str, pid: i32, limits: &ResourceLimits) -> DomainResult<()>;
     fn remove_cgroup(&self, node_id: &str) -> DomainResult<()>;
+    fn read_stats(&self, _node_id: &str) -> DomainResult<CgroupStats> {
+        Ok(CgroupStats::default())
+    }
 }
 
 /// Port for executing `Rusckerfile` build steps (`COPY`, `RUN`) and committing immutable layers.

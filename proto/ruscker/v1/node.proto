@@ -16,6 +16,7 @@ service NodeService {
   rpc BatchExec(BatchExecRequest) returns (BatchExecResponse);
   rpc BatchStopNodes(BatchStopNodesRequest) returns (BatchStopNodesResponse);
   rpc BatchRemoveNodes(BatchRemoveNodesRequest) returns (BatchRemoveNodesResponse);
+  rpc GetNodeStats(GetNodeStatsRequest) returns (GetNodeStatsResponse);
 }
 
 message ResourceLimits {
@@ -219,4 +220,23 @@ message BatchStopNodesResponse {
 
 message BatchRemoveNodesResponse {
   repeated BatchNodeActionResult results = 1;
+}
+
+message GetNodeStatsRequest {
+  // Optional node ID or name; when empty, returns stats for all running nodes.
+  string node_id = 1;
+}
+
+message NodeStats {
+  string node_id = 1;
+  string name = 2;
+  uint64 memory_current_bytes = 3;
+  uint64 memory_max_bytes = 4;
+  uint64 cpu_usage_usec = 5;
+  uint64 pids_current = 6;
+  uint64 pids_max = 7;
+}
+
+message GetNodeStatsResponse {
+  repeated NodeStats stats = 1;
 }

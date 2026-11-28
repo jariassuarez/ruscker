@@ -4,6 +4,41 @@ use crate::domain::error::{DomainError, DomainResult};
 
 pub const DEFAULT_CPU_PERIOD_US: u64 = 100_000;
 
+/// Live resource usage snapshot read from `cgroups v2` for a node.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CgroupStats {
+    pub memory_current_bytes: u64,
+    pub memory_max_bytes: u64,
+    pub cpu_usage_usec: u64,
+    pub pids_current: u64,
+    pub pids_max: u64,
+}
+
+/// Parse `usage_usec <N>` from a `cgroups v2` `cpu.stat` file.
+pub fn parse_cpu_usage_usec(cpu_stat: &str) -> u64 {
+    for line in cpu_stat.lines() {
+        let mut parts = line.split_whitespace();
+        if parts.next() == Some("usage_usec") {
+            if let Some(val) = parts.next() {
+                if let Ok(n) = val.parse::<u64>() {
+                    return n;
+                }
+            }
+        }
+    }
+    0
+}
+
+/// Parse a `cgroups v2` numeric file (`"max"` or invalid values map to `0`).
+pub fn parse_cgroup_u64(raw: &str) -> u64 {
+    let t = raw.trim();
+    if t.eq_ignore_ascii_case("max") {
+        0
+    } else {
+        t.parse::<u64>().unwrap_or(0)
+    }
+}
+
 /// Validated `cgroups v2` resource limits for a node (Spec 0005).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceLimits {
