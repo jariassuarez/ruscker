@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package ruscker.v1;
+
+service VolumeService {
+  rpc CreateVolume(CreateVolumeRequest) returns (CreateVolumeResponse);
+  rpc ListVolumes(ListVolumesRequest) returns (ListVolumesResponse);
+  rpc RemoveVolume(RemoveVolumeRequest) returns (RemoveVolumeResponse);
+}
+
+message VolumeSummary {
+  string name = 1;
+  string mountpoint = 2;
+}
+
+message CreateVolumeRequest {
+  string name = 1;
+}
+
+message CreateVolumeResponse {
+  VolumeSummary volume = 1;
+}
+
+message ListVolumesRequest {}
+
+message ListVolumesResponse {
+  repeated VolumeSummary volumes = 1;
+}
+
+message RemoveVolumeRequest {
+  string name = 1;
+  bool force = 2;
+}
+
+message RemoveVolumeResponse {
+  string name = 1;
+}

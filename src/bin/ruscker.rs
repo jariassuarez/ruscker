@@ -9,7 +9,7 @@ use tower::service_fn;
 
 use ruscker::cli::{
     parse_batch_link_spec, parse_bind_mount, parse_link_endpoint, Cli, Commands, ImageCommands,
-    LinkCommands, NetCommands, TopoCommands,
+    LinkCommands, NetCommands, TopoCommands, VolumeCommands,
 };
 use ruscker::domain::cgroup::{parse_cpus_limit, parse_memory_limit, DEFAULT_CPU_PERIOD_US};
 use ruscker::domain::topology::parse_topology_yaml;
@@ -18,15 +18,17 @@ use ruscker::proto::v1::image_service_client::ImageServiceClient;
 use ruscker::proto::v1::link_service_client::LinkServiceClient;
 use ruscker::proto::v1::network_service_client::NetworkServiceClient;
 use ruscker::proto::v1::node_service_client::NodeServiceClient;
+use ruscker::proto::v1::volume_service_client::VolumeServiceClient;
 use ruscker::proto::v1::{
     exec_stream_input, exec_stream_output, AttachBridgeRequest, BatchCommand,
     BatchCreateLinksRequest, BatchCreateNodesRequest, BatchDeleteLinksRequest, BatchExecRequest,
     BatchRemoveNodesRequest, BatchStopNodesRequest, BuildImageRequest, CommitNodeRequest,
-    CreateLinkRequest, CreateNetworkRequest, CreateNodeRequest, DeleteLinkRequest, ExecRequest,
-    ExecStart, ExecStreamInput, GetNodeStatsRequest, ImportImageRequest, LinkImpairment, LinkKind,
-    ListImagesRequest, ListLinksRequest, ListNetworksRequest, ListNodesRequest, NodeStatus,
-    PullImageRequest, RemoveImageRequest, RemoveNetworkRequest, RemoveNodeRequest, ResourceLimits,
-    StartNodeRequest, StopNodeRequest, StreamLogsRequest, UpdateLinkRequest,
+    CreateLinkRequest, CreateNetworkRequest, CreateNodeRequest, CreateVolumeRequest,
+    DeleteLinkRequest, ExecRequest, ExecStart, ExecStreamInput, GetNodeStatsRequest,
+    ImportImageRequest, LinkImpairment, LinkKind, ListImagesRequest, ListLinksRequest,
+    ListNetworksRequest, ListNodesRequest, ListVolumesRequest, NodeStatus, PullImageRequest,
+    RemoveImageRequest, RemoveNetworkRequest, RemoveNodeRequest, RemoveVolumeRequest,
+    ResourceLimits, StartNodeRequest, StopNodeRequest, StreamLogsRequest, UpdateLinkRequest,
 };
 
 #[tokio::main]
@@ -1073,6 +1075,40 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                 Ok(worst_code)
             }
         },
+        Commands::Volume(vol) => {
+            let mut client = VolumeServiceClient::new(channel);
+            match vol.command {
+                VolumeCommands::Create { name } => {
+                    let res = client
+                        .create_volume(CreateVolumeRequest { name })
+                        .await?
+                        .into_inner();
+                    if let Some(v) = res.volume {
+                        println!("{} ({})", v.name, v.mountpoint);
+                    }
+                    Ok(0)
+                }
+                VolumeCommands::Ls => {
+                    let res = client
+                        .list_volumes(ListVolumesRequest {})
+                        .await?
+                        .into_inner();
+                    println!("{:<20} MOUNTPOINT", "NAME");
+                    for v in res.volumes {
+                        println!("{:<20} {}", v.name, v.mountpoint);
+                    }
+                    Ok(0)
+                }
+                VolumeCommands::Rm { force, name } => {
+                    let res = client
+                        .remove_volume(RemoveVolumeRequest { name, force })
+                        .await?
+                        .into_inner();
+                    println!("{}", res.name);
+                    Ok(0)
+                }
+            }
+        }
     }
 }
 
