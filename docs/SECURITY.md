@@ -57,9 +57,9 @@ Zero `unsafe` blocks exist in `src/domain/`, `src/grpc/`, `src/cli/`, `src/bin/r
 
 ---
 
-## 5. Known Security Limitations (Not Production-Hardened Yet)
+## 5. Transport Security (TLS / mTLS) & Known Limitations
 
+- **TCP gRPC Transport Security (`src/grpc/tls.rs`):** When `--listen <addr:port>` is enabled, `rusckerd` supports server TLS (`--tls-cert`, `--tls-key`) and mutual TLS client certificate verification (`--tls-ca`). Leaving TLS flags unset on `--listen` serves plaintext HTTP/2—only use plaintext on `127.0.0.1` or prefer the default Unix domain socket.
 - **Not rootless:** Container UID 0 currently maps to host UID 0 (no `CLONE_NEWUSER` UID/GID remapping yet).
-- **TCP gRPC listener is unencrypted/unauthenticated:** Keep `--listen` bound to `127.0.0.1` or use the default Unix domain socket until mTLS is added.
 - **No LSM profiles:** AppArmor / SELinux confinement is not configured.
 - **Denylist vs. Allowlist `seccomp`:** The current `seccomp` filter blocks specific high-risk syscalls; a strict allowlist (like Docker's default ~300-syscall profile) is a future hardening step.

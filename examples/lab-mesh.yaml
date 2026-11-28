@@ -1,0 +1,65 @@
+# 3-node lab topology:
+# - Shared bridge network `mgmt` with outbound NAT masquerading
+# - Direct point-to-point veth links between r1 <-> r2 and r2 <-> r3
+#
+# Deploy with:
+#   ruscker image pull alpine:latest   # or `ruscker image import ... alpine:latest`
+#   ruscker topo up examples/lab-mesh.yaml
+#
+# Tear down with:
+#   ruscker topo down examples/lab-mesh.yaml
+
+name: lab-mesh
+
+networks:
+  mgmt:
+    subnet: 172.28.0.0/24
+    nat: true
+
+nodes:
+  r1:
+    image: alpine:latest
+    hostname: r1
+    command: ["/bin/sleep", "3600"]
+    memory: "64m"
+    cpus: "0.5"
+    pids_limit: 64
+    networks:
+      - network: mgmt
+        if_name: eth0
+        ports:
+          - "18080:8080/tcp"
+
+  r2:
+    image: alpine:latest
+    hostname: r2
+    command: ["/bin/sleep", "3600"]
+    memory: "64m"
+    cpus: "0.5"
+    pids_limit: 64
+    networks:
+      - network: mgmt
+        if_name: eth0
+
+  r3:
+    image: alpine:latest
+    hostname: r3
+    command: ["/bin/sleep", "3600"]
+    memory: "64m"
+    cpus: "0.5"
+    pids_limit: 64
+    networks:
+      - network: mgmt
+        if_name: eth0
+
+links:
+  - a: r1:eth1
+    b: r2:eth1
+    ip_a: 10.10.12.1/30
+    ip_b: 10.10.12.2/30
+    mtu: 1500
+  - a: r2:eth2
+    b: r3:eth1
+    ip_a: 10.10.23.1/30
+    ip_b: 10.10.23.2/30
+    mtu: 1500

@@ -17,8 +17,13 @@ sudo ./target/release/rusckerd \
   --socket /tmp/rusckerd.sock \
   --root /tmp/ruscker-state
 
-# Optional TCP listener (overrides --socket when set)
-sudo ./target/release/rusckerd --listen 127.0.0.1:50051 --root /var/lib/ruscker
+# Optional TCP listener with mutual TLS (mTLS)
+sudo ./target/release/rusckerd \
+  --listen 0.0.0.0:50051 \
+  --root /var/lib/ruscker \
+  --tls-cert /etc/ruscker/server.pem \
+  --tls-key /etc/ruscker/server-key.pem \
+  --tls-ca /etc/ruscker/ca.pem
 ```
 
 | Flag | Default | Description |
@@ -26,26 +31,43 @@ sudo ./target/release/rusckerd --listen 127.0.0.1:50051 --root /var/lib/ruscker
 | `--socket <PATH>` | `/run/ruscker/rusckerd.sock` | Unix domain socket path for gRPC. |
 | `--listen <ADDR:PORT>` | *(disabled)* | Optional TCP bind address (e.g. `127.0.0.1:50051`). |
 | `--root <PATH>` | `/var/lib/ruscker` | Persistent state directory for images, nodes, networks, links, and logs. |
+| `--tls-cert <PATH>` | *(disabled)* | Server TLS certificate PEM for TCP `--listen`. |
+| `--tls-key <PATH>` | *(disabled)* | Server TLS private key PEM for TCP `--listen`. |
+| `--tls-ca <PATH>` | *(disabled)* | Client CA certificate PEM to enforce mutual TLS (mTLS). |
 
-`rusckerd` automatically discovers `ruscker-init` in the same directory as its own executable, or you can override the path with `RUSCKER_INIT_BIN=/path/to/ruscker-init`.
+`rusckerd` automatically discovers `ruscker-init` in the same directory as its own executable (or override with `RUSCKER_INIT_BIN=/path/to/ruscker-init`). On startup, `rusckerd` reconciles persisted node state against live OS PIDs, marking dead nodes `Stopped` and cleaning residual cgroups.
+
+For production hosts running systemd, install the included unit file [`deploy/rusckerd.service`](../deploy/rusckerd.service):
+```bash
+sudo install -m 0755 target/release/{rusckerd,ruscker,ruscker-init} /usr/local/bin/
+sudo install -m 0644 deploy/rusckerd.service /etc/systemd/system/rusckerd.service
+sudo systemctl daemon-reload && sudo systemctl enable --now rusckerd
+```
 
 ---
 
 ## 2. Connecting with `ruscker` CLI
 
-All `ruscker` subcommands accept a global `--endpoint` flag:
+All `ruscker` subcommands accept global connection and TLS flags:
 - Unix socket (default): `--endpoint unix:///run/ruscker/rusckerd.sock`
-- TCP: `--endpoint http://127.0.0.1:50051`
+- Plain TCP: `--endpoint http://127.0.0.1:50051`
+- TLS / mTLS TCP: `--endpoint https://127.0.0.1:50051 --tls-ca ca.pem --tls-cert client.pem --tls-key client-key.pem [--tls-domain rusckerd.local]`
 
 ---
 
 ## 3. Image Management & Custom Builds
 
-### Importing a Base Rootfs Tarball
-Download an Alpine Linux minirootfs tarball (`.tar` or `.tar.gz`) and import it into the content-addressed layer store:
+### Importing a Base Rootfs Tarball or Pulling from an OCI Registry
+Download an Alpine Linux minirootfs tarball (`.tar` or `.tar.gz`) and import it into the content-addressed layer store, **or** pull directly from Docker Hub / GHCR / any OCI Distribution v2 registry:
 
 ```bash
+# Option 1: Import local tarball
 ruscker image import ./alpine-minirootfs-3.24.4-x86_64.tar.gz alpine:3.24
+
+# Option 2: Pull from an OCI registry (Docker Hub default or custom host)
+ruscker image pull alpine:latest
+ruscker image pull ghcr.io/org/app:v1 --username user --password-stdin
+
 ruscker image ls
 ```
 
@@ -154,23 +176,53 @@ ruscker exec r1 /bin/ping -c 2 10.0.0.2
 ruscker link rm "$LINK_ID"
 ```
 
-### Option B: Managed Linux Bridge Networks with IPAM
+### Option B: Managed Linux Bridge Networks with IPAM, NAT, Port Forwarding & `/etc/hosts`
 ```bash
-# Create a bridge network (auto-allocates /24 from 172.21.0.0/16 if --subnet is omitted)
-ruscker net create labnet --subnet 172.25.0.0/24
+# Create a bridge network with outbound nftables NAT masquerading
+ruscker net create labnet --subnet 172.25.0.0/24 --nat
 ruscker net ls
 
-# Attach running nodes (allocates sequential IPs starting at .2 and sets default route via .1)
-ruscker link attach app-a labnet
+# Attach running nodes (allocates sequential IPs starting at .2, sets default route via .1,
+# syncs peer names into /etc/hosts, and optionally forwards host ports via nftables DNAT)
+ruscker link attach app-a labnet -p 8080:80/tcp
 ruscker link attach app-b labnet --if-name eth0
 
-ruscker exec app-a /bin/ping -c 2 172.25.0.3
+ruscker exec app-a /bin/ping -c 2 app-b
 
 # Cleanup: delete links first, then remove the network
 ruscker link ls
 ruscker link rm <link_id_a>
 ruscker link rm <link_id_b>
 ruscker net rm labnet
+```
+
+### Option C: Live Link Impairment (`tc netem`)
+Simulate WAN latency, jitter, packet loss, or bandwidth throttling on any P2P or bridge link:
+```bash
+ruscker link impair "$LINK_ID" --delay-ms 40 --jitter-ms 5 --loss-pct 1.5 --rate-kbps 10000
+# Clear impairment back to lossless wire speed:
+ruscker link impair "$LINK_ID" --clear
+```
+
+### Option D: Declarative Multi-Node Topologies (`topo up|down`)
+Describe bridges, nodes, port forwards, and P2P links in a single YAML file (see [`examples/lab-mesh.yaml`](../examples/lab-mesh.yaml)):
+```bash
+ruscker topo up examples/lab-mesh.yaml
+ruscker topo down examples/lab-mesh.yaml
+```
+
+### Option E: Batch Operations (Create Many Nodes, Exec Many, Create Many Links)
+```bash
+# Create and start multiple nodes in a single RPC
+ruscker create-many --names r1,r2,r3 --image alpine:latest --start /bin/sleep 3600
+
+# Wire multiple P2P links in a single RPC
+ruscker link create-many \
+  --link r1:eth1=r2:eth1,10.10.12.1/30,10.10.12.2/30 \
+  --link r2:eth2=r3:eth1,10.10.23.1/30,10.10.23.2/30
+
+# Execute one or many commands across one or many running nodes
+ruscker exec-many --nodes r1,r2,r3 --cmd "hostname" --cmd "ip -br addr"
 ```
 
 ---
