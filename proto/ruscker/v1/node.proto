@@ -40,6 +40,12 @@ message BindMount {
   bool read_only = 3;
 }
 
+message SecurityOptions {
+  repeated string cap_add = 1;
+  repeated string cap_drop = 2;
+  bool seccomp_unconfined = 3;
+}
+
 message CreateNodeRequest {
   string name = 1;
   string hostname = 2;
@@ -50,6 +56,7 @@ message CreateNodeRequest {
   repeated BindMount mounts = 7;
   string image = 8;
   ResourceLimits limits = 9;
+  SecurityOptions security = 10;
 }
 
 message CreateNodeResponse {

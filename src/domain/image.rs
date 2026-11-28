@@ -154,6 +154,59 @@ where
 
         Ok(canonical)
     }
+
+    /// Commits a node's writable layer (overlayfs `upper` or raw `rootfs`) as a new local image.
+    pub fn commit_node(
+        &self,
+        id_or_name: &str,
+        reference: &str,
+        state_root: &Path,
+    ) -> DomainResult<ImageManifest> {
+        let img_ref = parse_image_ref(reference)?;
+        let node = self.nodes.get(id_or_name)?;
+
+        let (mut layers, src_dir) = if node.overlay_mounted {
+            let base_layers = match node.image.as_deref() {
+                Some(raw) => {
+                    let base_ref = parse_image_ref(raw)?;
+                    self.images
+                        .get_manifest(&base_ref.name, &base_ref.tag)?
+                        .layers
+                }
+                None => Vec::new(),
+            };
+            let upper = state_root
+                .join("containers")
+                .join(&node.node_id)
+                .join("upper");
+            (base_layers, upper)
+        } else {
+            (Vec::new(), node.rootfs.clone())
+        };
+
+        let new_digest = self.images.import_directory(&src_dir)?;
+        layers.push(new_digest);
+
+        let created_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs().to_string())
+            .unwrap_or_else(|_| "0".into());
+
+        let manifest = ImageManifest {
+            schema_version: 1,
+            name: img_ref.name,
+            tag: img_ref.tag,
+            created_at,
+            layers,
+            config: ImageConfig {
+                cmd: node.command,
+                env: node.env,
+                workdir: node.workdir.to_string_lossy().into_owned(),
+            },
+        };
+        self.images.save_manifest(manifest.clone())?;
+        Ok(manifest)
+    }
 }
 
 #[cfg(test)]
@@ -336,6 +389,7 @@ mod tests {
                 image: Some("alpine:3.24".into()),
                 overlay_mounted: true,
                 limits: Default::default(),
+                security: Default::default(),
                 command: vec!["/bin/sh".into()],
                 env: vec![],
                 workdir: PathBuf::from("/"),

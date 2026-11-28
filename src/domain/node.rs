@@ -9,6 +9,8 @@ use crate::domain::ports::{
     BindMountSpec, CgroupOps, ExecOutput, IdGenerator, ImageStore, NodeRecord, NodeStatus,
     NodeStore, OverlayOps, RuntimeOps, SpawnSpec,
 };
+use crate::domain::security::{SecurityOptions, SecurityProfile};
+use crate::domain::volume::{is_named_volume_ref, VolumeStore};
 
 const SIGTERM: i32 = 15;
 const SIGKILL: i32 = 9;
@@ -26,6 +28,7 @@ pub struct CreateNodeSpec {
     pub workdir: Option<PathBuf>,
     pub mounts: Vec<BindMountSpec>,
     pub limits: ResourceLimits,
+    pub security: SecurityOptions,
 }
 
 /// Pure domain orchestration service for node lifecycle & command execution.
@@ -36,6 +39,7 @@ pub struct NodeManager<R, S, I> {
     image_overlay: Option<(Arc<dyn ImageStore>, Arc<dyn OverlayOps>)>,
     cgroups: Option<Arc<dyn CgroupOps>>,
     logs_root: Option<PathBuf>,
+    volumes: Option<Arc<dyn VolumeStore>>,
 }
 
 impl<R, S, I> NodeManager<R, S, I>
@@ -52,7 +56,13 @@ where
             image_overlay: None,
             cgroups: None,
             logs_root: None,
+            volumes: None,
         }
+    }
+
+    pub fn with_volumes(mut self, volumes: Arc<dyn VolumeStore>) -> Self {
+        self.volumes = Some(volumes);
+        self
     }
 
     pub fn with_image_overlay(
@@ -106,14 +116,25 @@ where
         if !spec.limits.is_empty() {
             spec.limits.validate()?;
         }
+        SecurityProfile::from_options(&spec.security)?;
 
-        for mount in &spec.mounts {
+        let mut resolved_mounts = Vec::with_capacity(spec.mounts.len());
+        for mut mount in spec.mounts {
             if mount.source.as_os_str().is_empty() {
                 return Err(DomainError::InvalidConfig(
                     "bind mount source must not be empty".into(),
                 ));
             }
             validate_container_path(&mount.target, "bind mount target")?;
+            if is_named_volume_ref(&mount.source) {
+                let vol_name = mount.source.to_string_lossy().into_owned();
+                let vols = self.volumes.as_ref().ok_or_else(|| {
+                    DomainError::System("named volume support is not configured".into())
+                })?;
+                let rec = vols.get(&vol_name)?;
+                mount.source = rec.mountpoint;
+            }
+            resolved_mounts.push(mount);
         }
 
         let node_id = self.id_gen.next_id();
@@ -193,10 +214,11 @@ where
             image: image_canonical,
             overlay_mounted,
             limits: spec.limits,
+            security: spec.security,
             command,
             env,
             workdir,
-            mounts: spec.mounts,
+            mounts: resolved_mounts,
             status: NodeStatus::Created,
             pid: None,
             exit_code: None,
@@ -231,6 +253,7 @@ where
             workdir: node.workdir.clone(),
             mounts: node.mounts.clone(),
             log_dir: self.log_dir_for(&node.node_id),
+            security: node.security.clone(),
         };
 
         match self.runtime.spawn_node(&spawn_spec) {
@@ -673,6 +696,7 @@ mod tests {
     use crate::domain::cgroup::ResourceLimits;
     use crate::domain::error::DomainError;
     use crate::domain::ports::{BindMountSpec, NodeStatus};
+    use crate::domain::security::SecurityOptions;
 
     fn make_manager() -> (
         NodeManager<FakeRuntime, InMemoryStore, SeqIdGen>,
@@ -695,6 +719,7 @@ mod tests {
             workdir: None,
             mounts: vec![],
             limits: ResourceLimits::default(),
+            security: SecurityOptions::default(),
         }
     }
 

@@ -12,6 +12,7 @@ use crate::domain::cgroup::{CgroupStats, ResourceLimits};
 use crate::domain::error::DomainResult;
 use crate::domain::ipam::PortMapping;
 use crate::domain::netem::NetemSpec;
+use crate::domain::security::SecurityOptions;
 
 /// Default container configuration embedded in an image manifest (Spec 0003).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +74,8 @@ pub struct NodeRecord {
     pub overlay_mounted: bool,
     #[serde(default)]
     pub limits: ResourceLimits,
+    #[serde(default)]
+    pub security: SecurityOptions,
     pub command: Vec<String>,
     pub env: Vec<String>,
     pub workdir: PathBuf,
@@ -94,6 +97,8 @@ pub struct SpawnSpec {
     pub mounts: Vec<BindMountSpec>,
     #[serde(default)]
     pub log_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub security: SecurityOptions,
 }
 
 /// Output captured from a unary command execution inside a running node.
@@ -135,6 +140,11 @@ pub trait IdGenerator: Send + Sync {
 /// Port for content-addressed image layer & manifest storage.
 pub trait ImageStore: Send + Sync {
     fn import_tarball(&self, tarball: &Path) -> DomainResult<String>;
+    fn import_directory(&self, _dir: &Path) -> DomainResult<String> {
+        Err(crate::domain::error::DomainError::System(
+            "directory layer import not supported".into(),
+        ))
+    }
     fn save_manifest(&self, manifest: ImageManifest) -> DomainResult<()>;
     fn get_manifest(&self, name: &str, tag: &str) -> DomainResult<ImageManifest>;
     fn list_manifests(&self) -> DomainResult<Vec<ImageManifest>>;

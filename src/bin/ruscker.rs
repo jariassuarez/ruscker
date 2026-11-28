@@ -9,7 +9,7 @@ use tower::service_fn;
 
 use ruscker::cli::{
     parse_batch_link_spec, parse_bind_mount, parse_link_endpoint, Cli, Commands, ImageCommands,
-    LinkCommands, NetCommands, TopoCommands,
+    LinkCommands, NetCommands, TopoCommands, VolumeCommands,
 };
 use ruscker::domain::cgroup::{parse_cpus_limit, parse_memory_limit, DEFAULT_CPU_PERIOD_US};
 use ruscker::domain::topology::parse_topology_yaml;
@@ -18,15 +18,18 @@ use ruscker::proto::v1::image_service_client::ImageServiceClient;
 use ruscker::proto::v1::link_service_client::LinkServiceClient;
 use ruscker::proto::v1::network_service_client::NetworkServiceClient;
 use ruscker::proto::v1::node_service_client::NodeServiceClient;
+use ruscker::proto::v1::volume_service_client::VolumeServiceClient;
 use ruscker::proto::v1::{
     exec_stream_input, exec_stream_output, AttachBridgeRequest, BatchCommand,
     BatchCreateLinksRequest, BatchCreateNodesRequest, BatchDeleteLinksRequest, BatchExecRequest,
-    BatchRemoveNodesRequest, BatchStopNodesRequest, BuildImageRequest, CreateLinkRequest,
-    CreateNetworkRequest, CreateNodeRequest, DeleteLinkRequest, ExecRequest, ExecStart,
-    ExecStreamInput, GetNodeStatsRequest, ImportImageRequest, LinkImpairment, LinkKind,
-    ListImagesRequest, ListLinksRequest, ListNetworksRequest, ListNodesRequest, NodeStatus,
-    PullImageRequest, RemoveImageRequest, RemoveNetworkRequest, RemoveNodeRequest, ResourceLimits,
-    StartNodeRequest, StopNodeRequest, StreamLogsRequest, UpdateLinkRequest,
+    BatchRemoveNodesRequest, BatchStopNodesRequest, BuildImageRequest, CommitNodeRequest,
+    CreateLinkRequest, CreateNetworkRequest, CreateNodeRequest, CreateVolumeRequest,
+    DeleteLinkRequest, ExecRequest, ExecStart, ExecStreamInput, GetNodeStatsRequest,
+    ImportImageRequest, LinkImpairment, LinkKind, ListImagesRequest, ListLinksRequest,
+    ListNetworksRequest, ListNodesRequest, ListVolumesRequest, NodeStatus, PullImageRequest,
+    RemoveImageRequest, RemoveNetworkRequest, RemoveNodeRequest, RemoveVolumeRequest,
+    ResourceLimits, SecurityOptions, StartNodeRequest, StopNodeRequest, StreamLogsRequest,
+    UpdateLinkRequest,
 };
 
 #[tokio::main]
@@ -110,6 +113,14 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                 },
             );
 
+            let security =
+                (!args.cap_add.is_empty() || !args.cap_drop.is_empty() || args.seccomp_unconfined)
+                    .then_some(SecurityOptions {
+                        cap_add: args.cap_add,
+                        cap_drop: args.cap_drop,
+                        seccomp_unconfined: args.seccomp_unconfined,
+                    });
+
             let created = client
                 .create_node(CreateNodeRequest {
                     name,
@@ -124,6 +135,7 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                     workdir: args.workdir.unwrap_or_default(),
                     mounts,
                     limits,
+                    security,
                 })
                 .await?
                 .into_inner();
@@ -177,6 +189,7 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                     workdir: workdir.clone(),
                     mounts: Vec::new(),
                     limits,
+                    security: None,
                 })
                 .collect();
 
@@ -561,6 +574,25 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
             }
             Ok(0)
         }
+        Commands::Commit(args) => {
+            let mut client = ImageServiceClient::new(channel);
+            let res = client
+                .commit_node(CommitNodeRequest {
+                    node_id: args.node,
+                    reference: args.reference,
+                })
+                .await?
+                .into_inner();
+            if let Some(img) = res.image {
+                println!(
+                    "Committed {}:{} ({} layer(s))",
+                    img.name,
+                    img.tag,
+                    img.layers.len()
+                );
+            }
+            Ok(0)
+        }
         Commands::Net(net) => {
             let mut client = NetworkServiceClient::new(channel);
             match net.command {
@@ -817,6 +849,7 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                             workdir: node_cfg.workdir.clone().unwrap_or_default(),
                             mounts: Vec::new(),
                             limits,
+                            security: None,
                         })
                         .await?
                         .into_inner();
@@ -1054,6 +1087,40 @@ async fn run(cli: Cli) -> Result<i32, Box<dyn std::error::Error>> {
                 Ok(worst_code)
             }
         },
+        Commands::Volume(vol) => {
+            let mut client = VolumeServiceClient::new(channel);
+            match vol.command {
+                VolumeCommands::Create { name } => {
+                    let res = client
+                        .create_volume(CreateVolumeRequest { name })
+                        .await?
+                        .into_inner();
+                    if let Some(v) = res.volume {
+                        println!("{} ({})", v.name, v.mountpoint);
+                    }
+                    Ok(0)
+                }
+                VolumeCommands::Ls => {
+                    let res = client
+                        .list_volumes(ListVolumesRequest {})
+                        .await?
+                        .into_inner();
+                    println!("{:<20} MOUNTPOINT", "NAME");
+                    for v in res.volumes {
+                        println!("{:<20} {}", v.name, v.mountpoint);
+                    }
+                    Ok(0)
+                }
+                VolumeCommands::Rm { force, name } => {
+                    let res = client
+                        .remove_volume(RemoveVolumeRequest { name, force })
+                        .await?
+                        .into_inner();
+                    println!("{}", res.name);
+                    Ok(0)
+                }
+            }
+        }
     }
 }
 

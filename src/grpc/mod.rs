@@ -3,6 +3,7 @@ pub mod link;
 pub mod network;
 pub mod node;
 pub mod tls;
+pub mod volume;
 
 use tonic::Status;
 

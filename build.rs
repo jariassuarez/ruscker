@@ -4,6 +4,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "proto/ruscker/v1/image.proto",
         "proto/ruscker/v1/network.proto",
         "proto/ruscker/v1/link.proto",
+        "proto/ruscker/v1/volume.proto",
     ];
     for p in &protos {
         println!("cargo:rerun-if-changed={p}");

@@ -69,12 +69,41 @@ pub enum Commands {
     Image(ImageArgs),
     /// Build a custom image from a Rusckerfile
     Build(BuildArgs),
+    /// Commit a node's writable filesystem layer into a new local image
+    Commit(CommitArgs),
     /// Manage bridge networks
     Net(NetArgs),
     /// Manage point-to-point veth and bridge links
     Link(LinkArgs),
     /// Deploy or tear down a declarative YAML topology
     Topo(TopoArgs),
+    /// Manage persistent named volumes
+    Volume(VolumeArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct VolumeArgs {
+    #[command(subcommand)]
+    pub command: VolumeCommands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum VolumeCommands {
+    /// Create a named volume
+    Create {
+        /// Volume name
+        name: String,
+    },
+    /// List named volumes
+    Ls,
+    /// Remove a named volume
+    Rm {
+        /// Force removal even if referenced by a node
+        #[arg(short = 'f', long = "force", default_value_t = false)]
+        force: bool,
+        /// Volume name
+        name: String,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -128,6 +157,15 @@ pub struct BuildArgs {
 
     /// Build context directory
     pub context_dir: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct CommitArgs {
+    /// Node ID or name to snapshot
+    pub node: String,
+
+    /// Target image reference (<name>:<tag>)
+    pub reference: String,
 }
 
 #[derive(Debug, Args)]
@@ -313,6 +351,18 @@ pub struct RunArgs {
     /// Maximum number of processes/threads in the node
     #[arg(long = "pids-limit")]
     pub pids_limit: Option<u64>,
+
+    /// Add Linux capabilities (e.g. --cap-add NET_ADMIN)
+    #[arg(long = "cap-add")]
+    pub cap_add: Vec<String>,
+
+    /// Drop Linux capabilities (e.g. --cap-drop ALL or --cap-drop NET_RAW)
+    #[arg(long = "cap-drop")]
+    pub cap_drop: Vec<String>,
+
+    /// Disable the default seccomp BPF syscall denylist for this node
+    #[arg(long = "seccomp-unconfined", default_value_t = false)]
+    pub seccomp_unconfined: bool,
 
     /// Command and arguments to run inside the node (optional when --image defines CMD)
     #[arg(trailing_var_arg = true)]
