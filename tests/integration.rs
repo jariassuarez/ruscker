@@ -991,7 +991,7 @@ fn v020_batch_nodes_links_and_exec() {
             "--cmd",
             "hostname",
             "--cmd",
-            "ip -br addr",
+            "ip -o addr show",
         ])
         .output()
         .expect("exec-many");
