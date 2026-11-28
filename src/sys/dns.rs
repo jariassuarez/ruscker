@@ -172,6 +172,7 @@ mod tests {
                 image: None,
                 overlay_mounted: false,
                 limits: Default::default(),
+                security: Default::default(),
                 command: vec!["/bin/sh".into()],
                 env: vec![],
                 workdir: PathBuf::from("/"),

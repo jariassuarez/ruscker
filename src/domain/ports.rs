@@ -12,6 +12,7 @@ use crate::domain::cgroup::{CgroupStats, ResourceLimits};
 use crate::domain::error::DomainResult;
 use crate::domain::ipam::PortMapping;
 use crate::domain::netem::NetemSpec;
+use crate::domain::security::SecurityOptions;
 
 /// Default container configuration embedded in an image manifest (Spec 0003).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +74,8 @@ pub struct NodeRecord {
     pub overlay_mounted: bool,
     #[serde(default)]
     pub limits: ResourceLimits,
+    #[serde(default)]
+    pub security: SecurityOptions,
     pub command: Vec<String>,
     pub env: Vec<String>,
     pub workdir: PathBuf,
@@ -94,6 +97,8 @@ pub struct SpawnSpec {
     pub mounts: Vec<BindMountSpec>,
     #[serde(default)]
     pub log_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub security: SecurityOptions,
 }
 
 /// Output captured from a unary command execution inside a running node.

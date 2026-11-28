@@ -352,6 +352,18 @@ pub struct RunArgs {
     #[arg(long = "pids-limit")]
     pub pids_limit: Option<u64>,
 
+    /// Add Linux capabilities (e.g. --cap-add NET_ADMIN)
+    #[arg(long = "cap-add")]
+    pub cap_add: Vec<String>,
+
+    /// Drop Linux capabilities (e.g. --cap-drop ALL or --cap-drop NET_RAW)
+    #[arg(long = "cap-drop")]
+    pub cap_drop: Vec<String>,
+
+    /// Disable the default seccomp BPF syscall denylist for this node
+    #[arg(long = "seccomp-unconfined", default_value_t = false)]
+    pub seccomp_unconfined: bool,
+
     /// Command and arguments to run inside the node (optional when --image defines CMD)
     #[arg(trailing_var_arg = true)]
     pub command: Vec<String>,

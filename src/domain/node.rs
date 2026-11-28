@@ -9,6 +9,7 @@ use crate::domain::ports::{
     BindMountSpec, CgroupOps, ExecOutput, IdGenerator, ImageStore, NodeRecord, NodeStatus,
     NodeStore, OverlayOps, RuntimeOps, SpawnSpec,
 };
+use crate::domain::security::{SecurityOptions, SecurityProfile};
 use crate::domain::volume::{is_named_volume_ref, VolumeStore};
 
 const SIGTERM: i32 = 15;
@@ -27,6 +28,7 @@ pub struct CreateNodeSpec {
     pub workdir: Option<PathBuf>,
     pub mounts: Vec<BindMountSpec>,
     pub limits: ResourceLimits,
+    pub security: SecurityOptions,
 }
 
 /// Pure domain orchestration service for node lifecycle & command execution.
@@ -114,6 +116,7 @@ where
         if !spec.limits.is_empty() {
             spec.limits.validate()?;
         }
+        SecurityProfile::from_options(&spec.security)?;
 
         let mut resolved_mounts = Vec::with_capacity(spec.mounts.len());
         for mut mount in spec.mounts {
@@ -211,6 +214,7 @@ where
             image: image_canonical,
             overlay_mounted,
             limits: spec.limits,
+            security: spec.security,
             command,
             env,
             workdir,
@@ -249,6 +253,7 @@ where
             workdir: node.workdir.clone(),
             mounts: node.mounts.clone(),
             log_dir: self.log_dir_for(&node.node_id),
+            security: node.security.clone(),
         };
 
         match self.runtime.spawn_node(&spawn_spec) {
@@ -691,6 +696,7 @@ mod tests {
     use crate::domain::cgroup::ResourceLimits;
     use crate::domain::error::DomainError;
     use crate::domain::ports::{BindMountSpec, NodeStatus};
+    use crate::domain::security::SecurityOptions;
 
     fn make_manager() -> (
         NodeManager<FakeRuntime, InMemoryStore, SeqIdGen>,
@@ -713,6 +719,7 @@ mod tests {
             workdir: None,
             mounts: vec![],
             limits: ResourceLimits::default(),
+            security: SecurityOptions::default(),
         }
     }
 
