@@ -69,6 +69,8 @@ pub enum Commands {
     Image(ImageArgs),
     /// Build a custom image from a Rusckerfile
     Build(BuildArgs),
+    /// Commit a node's writable filesystem layer into a new local image
+    Commit(CommitArgs),
     /// Manage bridge networks
     Net(NetArgs),
     /// Manage point-to-point veth and bridge links
@@ -128,6 +130,15 @@ pub struct BuildArgs {
 
     /// Build context directory
     pub context_dir: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct CommitArgs {
+    /// Node ID or name to snapshot
+    pub node: String,
+
+    /// Target image reference (<name>:<tag>)
+    pub reference: String,
 }
 
 #[derive(Debug, Args)]
