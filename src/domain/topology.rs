@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::error::{DomainError, DomainResult};
+use crate::domain::netem::NetemSpec;
 
 /// Top-level declarative topology file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TopologySpec {
     pub name: String,
     #[serde(default)]
@@ -54,7 +55,7 @@ pub struct TopoBridgeAttachSpec {
     pub ports: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TopoLinkSpec {
     /// Endpoint A in `<node>:<ifname>` format.
     pub a: String,
@@ -66,6 +67,8 @@ pub struct TopoLinkSpec {
     pub ip_b: Option<String>,
     #[serde(default)]
     pub mtu: Option<u32>,
+    #[serde(default)]
+    pub netem: Option<NetemSpec>,
 }
 
 /// Parse and semantically validate a YAML topology file.
@@ -129,6 +132,9 @@ fn validate_topology(spec: &TopologySpec) -> DomainResult<()> {
             return Err(DomainError::InvalidConfig(format!(
                 "link #{idx} has empty interface name"
             )));
+        }
+        if let Some(ref netem) = link.netem {
+            netem.validate()?;
         }
     }
 
@@ -209,6 +215,48 @@ nodes:
 "#;
         assert!(matches!(
             parse_topology_yaml(bad_net),
+            Err(DomainError::InvalidConfig(_))
+        ));
+    }
+
+    #[test]
+    fn parses_and_validates_link_netem_in_topology() {
+        let valid = r#"
+name: wan-lab
+nodes:
+  r1:
+    image: alpine:latest
+  r2:
+    image: alpine:latest
+links:
+  - a: r1:eth1
+    b: r2:eth1
+    netem:
+      delay_ms: 25.0
+      jitter_ms: 5.0
+      loss_percent: 1.5
+      rate_kbit: 10000
+"#;
+        let topo = parse_topology_yaml(valid).unwrap();
+        let netem = topo.links[0].netem.as_ref().expect("netem parsed");
+        assert_eq!(netem.delay_ms, 25.0);
+        assert_eq!(netem.rate_kbit, 10000);
+
+        let invalid = r#"
+name: bad-wan
+nodes:
+  r1:
+    image: alpine:latest
+  r2:
+    image: alpine:latest
+links:
+  - a: r1:eth1
+    b: r2:eth1
+    netem:
+      loss_percent: 150.0
+"#;
+        assert!(matches!(
+            parse_topology_yaml(invalid),
             Err(DomainError::InvalidConfig(_))
         ));
     }

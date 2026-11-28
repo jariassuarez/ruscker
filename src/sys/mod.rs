@@ -4,6 +4,7 @@
 
 pub mod builder;
 pub mod cgroup;
+pub mod dns;
 pub mod id;
 pub mod image_store;
 pub mod net_store;

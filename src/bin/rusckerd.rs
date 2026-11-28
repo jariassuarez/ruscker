@@ -23,6 +23,7 @@ use ruscker::proto::v1::network_service_server::NetworkServiceServer;
 use ruscker::proto::v1::node_service_server::NodeServiceServer;
 use ruscker::sys::builder::LinuxBuildOps;
 use ruscker::sys::cgroup::{LinuxCgroupOps, DEFAULT_CGROUP_ROOT};
+use ruscker::sys::dns::spawn_bridge_dns_reconciler;
 use ruscker::sys::id::RandomIdGenerator;
 use ruscker::sys::image_store::FsImageStore;
 use ruscker::sys::net_store::{JsonLinkStore, JsonNetworkStore};
@@ -101,6 +102,7 @@ async fn run_daemon(args: DaemonArgs) -> Result<(), Box<dyn std::error::Error>> 
     let build_ops = Arc::new(LinuxBuildOps::discover(args.root.clone())?);
     let registry_ops = Arc::new(OciRegistryClient::new(args.root.clone()));
     let network_manager = Arc::new(NetworkManager::new(net_store.clone(), net_ops.clone()));
+    let _dns_reconciler = spawn_bridge_dns_reconciler(net_store.clone(), node_store.clone());
     let link_manager = Arc::new(LinkManager::new(
         link_store, node_store, net_store, net_ops, id_gen,
     ));

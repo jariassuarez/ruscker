@@ -2,7 +2,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::domain::cgroup::ResourceLimits;
+use crate::domain::cgroup::{CgroupStats, ResourceLimits};
 use crate::domain::error::{DomainError, DomainResult};
 use crate::domain::image::parse_image_ref;
 use crate::domain::ports::{
@@ -333,6 +333,26 @@ where
     pub fn inspect_node(&self, id_or_name: &str) -> DomainResult<NodeRecord> {
         let node = self.store.get(id_or_name)?;
         self.refresh_liveness(node)
+    }
+
+    /// Reads live `cgroups v2` telemetry for a single node or all running nodes.
+    pub fn get_node_stats(
+        &self,
+        id_or_name: Option<&str>,
+    ) -> DomainResult<Vec<(NodeRecord, CgroupStats)>> {
+        let targets = match id_or_name {
+            Some(key) => vec![self.inspect_node(key)?],
+            None => self.list_nodes(false)?,
+        };
+        let mut out = Vec::with_capacity(targets.len());
+        for node in targets {
+            let stats = match &self.cgroups {
+                Some(cg) => cg.read_stats(&node.node_id)?,
+                None => CgroupStats::default(),
+            };
+            out.push((node, stats));
+        }
+        Ok(out)
     }
 
     /// Reconciles persisted node state against live OS processes on daemon startup.

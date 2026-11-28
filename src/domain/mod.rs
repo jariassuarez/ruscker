@@ -1,5 +1,6 @@
 pub mod builder;
 pub mod cgroup;
+pub mod dns;
 pub mod error;
 pub mod image;
 pub mod ipam;

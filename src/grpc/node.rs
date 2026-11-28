@@ -14,9 +14,11 @@ use crate::grpc::map_domain_error;
 use crate::proto::v1::node_service_server::NodeService;
 use crate::proto::v1::{
     BatchCreateNodesRequest, BatchCreateNodesResponse, BatchExecRequest, BatchExecResponse,
-    BatchExecResult, BatchNodeResult, BindMount, CreateNodeRequest, CreateNodeResponse,
-    ExecRequest, ExecResponse, ExecStreamInput, ExecStreamOutput, InspectNodeRequest,
-    InspectNodeResponse, ListNodesRequest, ListNodesResponse, LogChunk,
+    BatchExecResult, BatchNodeActionResult, BatchNodeResult, BatchRemoveNodesRequest,
+    BatchRemoveNodesResponse, BatchStopNodesRequest, BatchStopNodesResponse, BindMount,
+    CreateNodeRequest, CreateNodeResponse, ExecRequest, ExecResponse, ExecStreamInput,
+    ExecStreamOutput, GetNodeStatsRequest, GetNodeStatsResponse, InspectNodeRequest,
+    InspectNodeResponse, ListNodesRequest, ListNodesResponse, LogChunk, NodeStats,
     NodeStatus as ProtoNodeStatus, NodeSummary, RemoveNodeRequest, RemoveNodeResponse,
     ResourceLimits as ProtoResourceLimits, StartNodeRequest, StartNodeResponse, StopNodeRequest,
     StopNodeResponse, StreamLogsRequest,
@@ -536,42 +538,157 @@ where
             ));
         }
 
-        let mgr = Arc::clone(&self.manager);
         let workdir = (!req.workdir.is_empty()).then_some(req.workdir);
         let env = req.env;
-        let node_ids = req.node_ids;
-        let commands = req.commands;
+        let mut join_set = tokio::task::JoinSet::new();
+        let mut idx = 0usize;
 
-        let results = tokio::task::spawn_blocking(move || {
-            let mut out = Vec::with_capacity(node_ids.len() * commands.len());
-            for node_id in &node_ids {
-                for cmd in &commands {
-                    match mgr.exec(node_id, cmd.args.clone(), env.clone(), workdir.clone()) {
-                        Ok(res) => out.push(BatchExecResult {
-                            node_id: node_id.clone(),
-                            command: cmd.args.clone(),
+        for node_id in &req.node_ids {
+            for cmd in &req.commands {
+                let mgr = Arc::clone(&self.manager);
+                let nid = node_id.clone();
+                let args = cmd.args.clone();
+                let env_c = env.clone();
+                let wd_c = workdir.clone();
+                let order = idx;
+                idx += 1;
+
+                join_set.spawn_blocking(move || {
+                    let item = match mgr.exec(&nid, args.clone(), env_c, wd_c) {
+                        Ok(res) => BatchExecResult {
+                            node_id: nid,
+                            command: args,
                             exit_code: res.exit_code,
                             stdout: res.stdout,
                             stderr: res.stderr,
                             error: String::new(),
-                        }),
-                        Err(err) => out.push(BatchExecResult {
-                            node_id: node_id.clone(),
-                            command: cmd.args.clone(),
+                        },
+                        Err(err) => BatchExecResult {
+                            node_id: nid,
+                            command: args,
                             exit_code: 125,
                             stdout: Vec::new(),
                             stderr: Vec::new(),
                             error: err.to_string(),
-                        }),
-                    }
-                }
+                        },
+                    };
+                    (order, item)
+                });
             }
-            out
+        }
+
+        let mut indexed = Vec::with_capacity(idx);
+        while let Some(res) = join_set.join_next().await {
+            let pair = res.map_err(|e| Status::internal(e.to_string()))?;
+            indexed.push(pair);
+        }
+        indexed.sort_by_key(|(order, _)| *order);
+        let results = indexed.into_iter().map(|(_, item)| item).collect();
+
+        Ok(Response::new(BatchExecResponse { results }))
+    }
+
+    async fn batch_stop_nodes(
+        &self,
+        request: Request<BatchStopNodesRequest>,
+    ) -> Result<Response<BatchStopNodesResponse>, Status> {
+        let req = request.into_inner();
+        if req.node_ids.is_empty() {
+            return Err(Status::invalid_argument(
+                "batch_stop_nodes requires at least one node_id",
+            ));
+        }
+        let timeout = if req.timeout_seconds == 0 {
+            10
+        } else {
+            req.timeout_seconds
+        };
+        let mgr = Arc::clone(&self.manager);
+        let node_ids = req.node_ids;
+
+        let results = tokio::task::spawn_blocking(move || {
+            node_ids
+                .into_iter()
+                .map(|node_id| match mgr.stop_node(&node_id, timeout) {
+                    Ok(rec) => BatchNodeActionResult {
+                        node_id: rec.node_id,
+                        error: String::new(),
+                    },
+                    Err(err) => BatchNodeActionResult {
+                        node_id,
+                        error: err.to_string(),
+                    },
+                })
+                .collect()
         })
         .await
         .map_err(|e| Status::internal(e.to_string()))?;
 
-        Ok(Response::new(BatchExecResponse { results }))
+        Ok(Response::new(BatchStopNodesResponse { results }))
+    }
+
+    async fn batch_remove_nodes(
+        &self,
+        request: Request<BatchRemoveNodesRequest>,
+    ) -> Result<Response<BatchRemoveNodesResponse>, Status> {
+        let req = request.into_inner();
+        if req.node_ids.is_empty() {
+            return Err(Status::invalid_argument(
+                "batch_remove_nodes requires at least one node_id",
+            ));
+        }
+        let force = req.force;
+        let mgr = Arc::clone(&self.manager);
+        let node_ids = req.node_ids;
+
+        let results = tokio::task::spawn_blocking(move || {
+            node_ids
+                .into_iter()
+                .map(|node_id| match mgr.remove_node(&node_id, force) {
+                    Ok(id) => BatchNodeActionResult {
+                        node_id: id,
+                        error: String::new(),
+                    },
+                    Err(err) => BatchNodeActionResult {
+                        node_id,
+                        error: err.to_string(),
+                    },
+                })
+                .collect()
+        })
+        .await
+        .map_err(|e| Status::internal(e.to_string()))?;
+
+        Ok(Response::new(BatchRemoveNodesResponse { results }))
+    }
+
+    async fn get_node_stats(
+        &self,
+        request: Request<GetNodeStatsRequest>,
+    ) -> Result<Response<GetNodeStatsResponse>, Status> {
+        let raw_id = request.into_inner().node_id;
+        let filter = (!raw_id.is_empty()).then_some(raw_id);
+        let mgr = Arc::clone(&self.manager);
+
+        let pairs = tokio::task::spawn_blocking(move || mgr.get_node_stats(filter.as_deref()))
+            .await
+            .map_err(|e| Status::internal(e.to_string()))?
+            .map_err(map_domain_error)?;
+
+        let stats = pairs
+            .into_iter()
+            .map(|(node, s)| NodeStats {
+                node_id: node.node_id,
+                name: node.name,
+                memory_current_bytes: s.memory_current_bytes,
+                memory_max_bytes: s.memory_max_bytes,
+                cpu_usage_usec: s.cpu_usage_usec,
+                pids_current: s.pids_current,
+                pids_max: s.pids_max,
+            })
+            .collect();
+
+        Ok(Response::new(GetNodeStatsResponse { stats }))
     }
 }
 
@@ -820,9 +937,36 @@ mod tests {
             .unwrap()
             .into_inner();
         assert_eq!(exec.results.len(), 4);
+        assert_eq!(exec.results[0].node_id, "n1");
+        assert_eq!(exec.results[1].node_id, "n1");
+        assert_eq!(exec.results[2].node_id, "n2");
+        assert_eq!(exec.results[3].node_id, "n2");
         assert!(exec
             .results
             .iter()
             .all(|r| r.exit_code == 0 && r.error.is_empty()));
+
+        use crate::proto::v1::{BatchRemoveNodesRequest, BatchStopNodesRequest};
+        let stopped = svc
+            .batch_stop_nodes(Request::new(BatchStopNodesRequest {
+                node_ids: vec!["n1".into(), "n2".into()],
+                timeout_seconds: 1,
+            }))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(stopped.results.len(), 2);
+        assert!(stopped.results.iter().all(|r| r.error.is_empty()));
+
+        let removed = svc
+            .batch_remove_nodes(Request::new(BatchRemoveNodesRequest {
+                node_ids: vec!["n1".into(), "n2".into()],
+                force: false,
+            }))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(removed.results.len(), 2);
+        assert!(removed.results.iter().all(|r| r.error.is_empty()));
     }
 }
