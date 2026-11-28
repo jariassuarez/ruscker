@@ -14,6 +14,8 @@ service NodeService {
   rpc StreamLogs(StreamLogsRequest) returns (stream LogChunk);
   rpc BatchCreateNodes(BatchCreateNodesRequest) returns (BatchCreateNodesResponse);
   rpc BatchExec(BatchExecRequest) returns (BatchExecResponse);
+  rpc BatchStopNodes(BatchStopNodesRequest) returns (BatchStopNodesResponse);
+  rpc BatchRemoveNodes(BatchRemoveNodesRequest) returns (BatchRemoveNodesResponse);
 }
 
 message ResourceLimits {
@@ -194,4 +196,27 @@ message BatchExecResult {
 
 message BatchExecResponse {
   repeated BatchExecResult results = 1;
+}
+
+message BatchStopNodesRequest {
+  repeated string node_ids = 1;
+  uint32 timeout_seconds = 2;
+}
+
+message BatchRemoveNodesRequest {
+  repeated string node_ids = 1;
+  bool force = 2;
+}
+
+message BatchNodeActionResult {
+  string node_id = 1;
+  string error = 2;
+}
+
+message BatchStopNodesResponse {
+  repeated BatchNodeActionResult results = 1;
+}
+
+message BatchRemoveNodesResponse {
+  repeated BatchNodeActionResult results = 1;
 }

@@ -11,7 +11,8 @@ use crate::grpc::map_domain_error;
 use crate::proto::v1::link_service_server::LinkService;
 use crate::proto::v1::{
     AttachBridgeRequest, AttachBridgeResponse, BatchCreateLinksRequest, BatchCreateLinksResponse,
-    BatchLinkResult, CreateLinkRequest, CreateLinkResponse, DeleteLinkRequest, DeleteLinkResponse,
+    BatchDeleteLinkResult, BatchDeleteLinksRequest, BatchDeleteLinksResponse, BatchLinkResult,
+    CreateLinkRequest, CreateLinkResponse, DeleteLinkRequest, DeleteLinkResponse,
     LinkKind as ProtoLinkKind, LinkSummary, ListLinksRequest, ListLinksResponse, UpdateLinkRequest,
     UpdateLinkResponse,
 };
@@ -180,6 +181,39 @@ where
 
         Ok(Response::new(BatchCreateLinksResponse { results }))
     }
+
+    async fn batch_delete_links(
+        &self,
+        request: Request<BatchDeleteLinksRequest>,
+    ) -> Result<Response<BatchDeleteLinksResponse>, Status> {
+        let link_ids = request.into_inner().link_ids;
+        if link_ids.is_empty() {
+            return Err(Status::invalid_argument(
+                "batch_delete_links requires at least one link_id",
+            ));
+        }
+
+        let mgr = Arc::clone(&self.manager);
+        let results = tokio::task::spawn_blocking(move || {
+            link_ids
+                .into_iter()
+                .map(|link_id| match mgr.delete_link(&link_id) {
+                    Ok(deleted) => BatchDeleteLinkResult {
+                        link_id: deleted,
+                        error: String::new(),
+                    },
+                    Err(err) => BatchDeleteLinkResult {
+                        link_id,
+                        error: err.to_string(),
+                    },
+                })
+                .collect()
+        })
+        .await
+        .map_err(|e| Status::internal(e.to_string()))?;
+
+        Ok(Response::new(BatchDeleteLinksResponse { results }))
+    }
 }
 
 fn to_proto_link(r: LinkRecord) -> LinkSummary {
@@ -282,5 +316,40 @@ mod tests {
         }))
         .await
         .unwrap();
+
+        use crate::proto::v1::{BatchCreateLinksRequest, BatchDeleteLinksRequest};
+        let batch_created = svc
+            .batch_create_links(Request::new(BatchCreateLinksRequest {
+                links: vec![CreateLinkRequest {
+                    node_a: "r1".into(),
+                    if_a: "eth2".into(),
+                    ip_a: "10.0.1.1/30".into(),
+                    node_b: "r2".into(),
+                    if_b: "eth2".into(),
+                    ip_b: "10.0.1.2/30".into(),
+                    mtu: 1500,
+                }],
+            }))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(batch_created.results.len(), 1);
+        let lid = batch_created.results[0]
+            .link
+            .as_ref()
+            .unwrap()
+            .link_id
+            .clone();
+
+        let batch_deleted = svc
+            .batch_delete_links(Request::new(BatchDeleteLinksRequest {
+                link_ids: vec![lid, "nonexistent".into()],
+            }))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(batch_deleted.results.len(), 2);
+        assert!(batch_deleted.results[0].error.is_empty());
+        assert!(!batch_deleted.results[1].error.is_empty());
     }
 }
