@@ -222,7 +222,7 @@ ruscker link create-many \
   --spec r2:eth2=10.10.23.1/30--r3:eth1=10.10.23.2/30
 
 # Execute one or many commands across one or many running nodes
-ruscker exec-many --nodes r1,r2,r3 --cmd "hostname" --cmd "ip -br addr"
+ruscker exec-many --nodes r1,r2,r3 --cmd "hostname" --cmd "ip -o addr show"
 ```
 
 ---
