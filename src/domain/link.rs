@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::domain::error::{DomainError, DomainResult};
 use crate::domain::ipam::{parse_port_mapping, render_etc_hosts, Ipv4Cidr, PortMapping};
@@ -23,6 +23,48 @@ pub struct CreateP2pLinkSpec {
     pub mtu: Option<u32>,
 }
 
+/// Per-direction `tc netem` impairment specification for updating a link.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LinkImpairmentUpdate {
+    pub end_a: NetemSpec,
+    pub end_b: NetemSpec,
+}
+
+impl LinkImpairmentUpdate {
+    /// Resolve per-end overrides with an optional shared fallback (defaulting to clear).
+    pub fn resolve(
+        shared: Option<NetemSpec>,
+        end_a: Option<NetemSpec>,
+        end_b: Option<NetemSpec>,
+    ) -> Self {
+        let fallback = shared.unwrap_or_default();
+        Self {
+            end_a: end_a.unwrap_or_else(|| fallback.clone()),
+            end_b: end_b.unwrap_or(fallback),
+        }
+    }
+
+    pub fn validate(&self) -> DomainResult<()> {
+        self.end_a.validate()?;
+        self.end_b.validate()?;
+        Ok(())
+    }
+}
+
+/// Single link update item within a batch link-update request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatchLinkUpdateItem {
+    pub link_id: String,
+    pub update: LinkImpairmentUpdate,
+}
+
+/// Per-item outcome returned by `LinkManager::batch_update_links`.
+#[derive(Debug)]
+pub struct BatchLinkUpdateOutcome {
+    pub link_id: String,
+    pub result: DomainResult<LinkRecord>,
+}
+
 /// Domain service for managing bridge attachments and direct point-to-point `veth` links.
 pub struct LinkManager<LS, NS, NetS, Net, I> {
     links: Arc<LS>,
@@ -30,6 +72,7 @@ pub struct LinkManager<LS, NS, NetS, Net, I> {
     networks: Arc<NetS>,
     net: Arc<Net>,
     id_gen: Arc<I>,
+    update_lock: Mutex<()>,
 }
 
 impl<LS, NS, NetS, Net, I> LinkManager<LS, NS, NetS, Net, I>
@@ -53,6 +96,7 @@ where
             networks,
             net,
             id_gen,
+            update_lock: Mutex::new(()),
         }
     }
 
@@ -105,6 +149,8 @@ where
             host_veth: None,
             mtu: spec.mtu,
             ports: Vec::new(),
+            impairment_a: None,
+            impairment_b: None,
         };
 
         if let Err(err) = self.links.insert(record.clone()) {
@@ -193,6 +239,8 @@ where
             host_veth: Some(host_veth.clone()),
             mtu: None,
             ports: ports.to_vec(),
+            impairment_a: None,
+            impairment_b: None,
         };
 
         if let Err(err) = self.links.insert(record.clone()) {
@@ -261,21 +309,79 @@ where
         Ok(link_id.to_string())
     }
 
-    pub fn update_link(&self, link_id: &str, spec: &NetemSpec) -> DomainResult<LinkRecord> {
-        spec.validate()?;
-        let link = self.links.get(link_id)?;
+    pub fn update_link(
+        &self,
+        link_id: &str,
+        update: &LinkImpairmentUpdate,
+    ) -> DomainResult<LinkRecord> {
+        let _guard = self
+            .update_lock
+            .lock()
+            .map_err(|e| DomainError::System(e.to_string()))?;
+        self.update_link_inner(link_id, update)
+    }
+
+    pub fn batch_update_links(
+        &self,
+        updates: &[BatchLinkUpdateItem],
+    ) -> DomainResult<Vec<BatchLinkUpdateOutcome>> {
+        if updates.is_empty() {
+            return Err(DomainError::InvalidConfig(
+                "batch_update_links requires at least one update".into(),
+            ));
+        }
+
+        let _guard = self
+            .update_lock
+            .lock()
+            .map_err(|e| DomainError::System(e.to_string()))?;
+
+        let mut results = Vec::with_capacity(updates.len());
+        for item in updates {
+            let result = self.update_link_inner(&item.link_id, &item.update);
+            results.push(BatchLinkUpdateOutcome {
+                link_id: item.link_id.clone(),
+                result,
+            });
+        }
+        Ok(results)
+    }
+
+    fn update_link_inner(
+        &self,
+        link_id: &str,
+        update: &LinkImpairmentUpdate,
+    ) -> DomainResult<LinkRecord> {
+        update.validate()?;
+        let mut link = self.links.get(link_id)?;
 
         let node_a = self.nodes.get(&link.node_a)?;
         let pid_a = require_running_pid(&node_a)?;
-        self.net.apply_netem(pid_a, &link.if_a, spec)?;
 
-        if link.kind == LinkKind::P2pVeth {
+        let end_b_target = if link.kind == LinkKind::P2pVeth {
             if let (Some(ref nb_id), Some(ref if_b)) = (&link.node_b, &link.if_b) {
                 let node_b = self.nodes.get(nb_id)?;
                 let pid_b = require_running_pid(&node_b)?;
-                self.net.apply_netem(pid_b, if_b, spec)?;
+                Some((pid_b, if_b.clone()))
+            } else {
+                None
             }
+        } else {
+            None
+        };
+
+        self.net.apply_netem(pid_a, &link.if_a, &update.end_a)?;
+        if let Some((pid_b, ref if_b)) = end_b_target {
+            self.net.apply_netem(pid_b, if_b, &update.end_b)?;
         }
+
+        link.impairment_a = (!update.end_a.is_clear()).then(|| update.end_a.clone());
+        link.impairment_b = if end_b_target.is_some() {
+            (!update.end_b.is_clear()).then(|| update.end_b.clone())
+        } else {
+            None
+        };
+        self.links.update(link.clone())?;
 
         Ok(link)
     }
@@ -484,5 +590,87 @@ mod tests {
         link_mgr.delete_link(&l1.link_id).unwrap();
         link_mgr.delete_link(&l2.link_id).unwrap();
         net_mgr.remove_network("br0").unwrap();
+    }
+
+    #[test]
+    fn update_link_validates_both_ends_before_applying_netem() {
+        use super::{BatchLinkUpdateItem, LinkImpairmentUpdate};
+        use crate::domain::netem::NetemSpec;
+
+        let links = Arc::new(InMemoryLinkStore::default());
+        let nodes = Arc::new(InMemoryStore::default());
+        let nets = Arc::new(InMemoryNetworkStore::default());
+        let net_ops = Arc::new(FakeNetOps::default());
+        let ids = Arc::new(SeqIdGen::new());
+
+        insert_running_node(&nodes, "n1", "sat", 3001);
+        insert_running_node(&nodes, "n2", "gs", 3002);
+
+        let mgr = LinkManager::new(links, nodes, nets, net_ops.clone(), ids);
+        let link = mgr
+            .create_p2p_link(CreateP2pLinkSpec {
+                node_a: "sat".into(),
+                if_a: "eth1".into(),
+                ip_a: None,
+                node_b: "gs".into(),
+                if_b: "eth1".into(),
+                ip_b: None,
+                mtu: None,
+            })
+            .unwrap();
+
+        // Invalid end_b rejects before touching end_a
+        let invalid = LinkImpairmentUpdate::resolve(
+            None,
+            Some(NetemSpec {
+                delay_ms: 10.0,
+                jitter_ms: 0.0,
+                loss_percent: 0.0,
+                rate_kbit: 50_000,
+            }),
+            Some(NetemSpec {
+                delay_ms: 0.0,
+                jitter_ms: 2.0, // invalid without delay
+                loss_percent: 0.0,
+                rate_kbit: 5_000,
+            }),
+        );
+        assert!(matches!(
+            mgr.update_link(&link.link_id, &invalid),
+            Err(DomainError::InvalidConfig(_))
+        ));
+        assert!(net_ops.netem_calls.lock().unwrap().is_empty());
+
+        // Empty batch rejected
+        assert!(matches!(
+            mgr.batch_update_links(&[]),
+            Err(DomainError::InvalidConfig(_))
+        ));
+
+        // Valid batch applies per-direction specs and persists them
+        let outcomes = mgr
+            .batch_update_links(&[BatchLinkUpdateItem {
+                link_id: link.link_id.clone(),
+                update: LinkImpairmentUpdate::resolve(
+                    None,
+                    Some(NetemSpec {
+                        delay_ms: 20.0,
+                        jitter_ms: 0.0,
+                        loss_percent: 0.0,
+                        rate_kbit: 100_000,
+                    }),
+                    Some(NetemSpec {
+                        delay_ms: 20.0,
+                        jitter_ms: 0.0,
+                        loss_percent: 0.25,
+                        rate_kbit: 2_000,
+                    }),
+                ),
+            }])
+            .unwrap();
+        assert_eq!(outcomes.len(), 1);
+        let updated = outcomes[0].result.as_ref().unwrap();
+        assert_eq!(updated.impairment_a.as_ref().unwrap().rate_kbit, 100_000);
+        assert_eq!(updated.impairment_b.as_ref().unwrap().rate_kbit, 2_000);
     }
 }

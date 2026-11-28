@@ -182,7 +182,7 @@ pub enum LinkKind {
 }
 
 /// Persisted link record (`links/<link_id>.json`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LinkRecord {
     pub link_id: String,
     pub kind: LinkKind,
@@ -197,6 +197,10 @@ pub struct LinkRecord {
     pub mtu: Option<u32>,
     #[serde(default)]
     pub ports: Vec<String>,
+    #[serde(default)]
+    pub impairment_a: Option<NetemSpec>,
+    #[serde(default)]
+    pub impairment_b: Option<NetemSpec>,
 }
 
 /// Parameters for creating a direct container-to-container point-to-point `veth` link.
@@ -267,6 +271,7 @@ pub trait NetworkStore: Send + Sync {
 pub trait LinkStore: Send + Sync {
     fn insert(&self, link: LinkRecord) -> DomainResult<()>;
     fn get(&self, link_id: &str) -> DomainResult<LinkRecord>;
+    fn update(&self, link: LinkRecord) -> DomainResult<()>;
     fn remove(&self, link_id: &str) -> DomainResult<()>;
     fn list(&self) -> DomainResult<Vec<LinkRecord>>;
 }

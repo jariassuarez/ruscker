@@ -10,6 +10,7 @@ service LinkService {
   rpc ListLinks(ListLinksRequest) returns (ListLinksResponse);
   rpc BatchCreateLinks(BatchCreateLinksRequest) returns (BatchCreateLinksResponse);
   rpc BatchDeleteLinks(BatchDeleteLinksRequest) returns (BatchDeleteLinksResponse);
+  rpc BatchUpdateLinks(BatchUpdateLinksRequest) returns (BatchUpdateLinksResponse);
 }
 
 enum LinkKind {
@@ -30,6 +31,8 @@ message LinkSummary {
   string network_name = 9;
   uint32 mtu = 10;
   repeated string ports = 11;
+  LinkImpairment impairment_a = 12;
+  LinkImpairment impairment_b = 13;
 }
 
 message CreateLinkRequest {
@@ -82,7 +85,11 @@ message LinkImpairment {
 
 message UpdateLinkRequest {
   string link_id = 1;
+  // Shared fallback used for either end when a per-end profile is absent.
   LinkImpairment impairment = 2;
+  // Optional per-end overrides; when set they take precedence over impairment.
+  LinkImpairment impairment_a = 3;
+  LinkImpairment impairment_b = 4;
 }
 
 message UpdateLinkResponse {
@@ -113,4 +120,26 @@ message BatchDeleteLinkResult {
 
 message BatchDeleteLinksResponse {
   repeated BatchDeleteLinkResult results = 1;
+}
+
+message LinkUpdateSpec {
+  string link_id = 1;
+  // Shared fallback used for either end when a per-end profile is absent.
+  LinkImpairment impairment = 2;
+  // Optional per-end overrides; when set they take precedence over impairment.
+  LinkImpairment impairment_a = 3;
+  LinkImpairment impairment_b = 4;
+}
+
+message BatchUpdateLinksRequest {
+  repeated LinkUpdateSpec updates = 1;
+}
+
+message BatchUpdateLinkResult {
+  string link_id = 1;
+  string error = 2;
+}
+
+message BatchUpdateLinksResponse {
+  repeated BatchUpdateLinkResult results = 1;
 }

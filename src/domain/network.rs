@@ -160,6 +160,7 @@ pub(crate) mod test_support {
     use std::sync::Mutex;
 
     use crate::domain::error::{DomainError, DomainResult};
+    use crate::domain::netem::NetemSpec;
     use crate::domain::ports::{
         BridgeAttachSpec, LinkRecord, LinkStore, NetOps, NetworkRecord, NetworkStore, P2pVethSpec,
     };
@@ -242,6 +243,18 @@ pub(crate) mod test_support {
                 .ok_or_else(|| DomainError::NotFound(format!("link '{link_id}' not found")))
         }
 
+        fn update(&self, link: LinkRecord) -> DomainResult<()> {
+            let mut map = self.links.lock().unwrap();
+            if !map.contains_key(&link.link_id) {
+                return Err(DomainError::NotFound(format!(
+                    "link '{}' not found",
+                    link.link_id
+                )));
+            }
+            map.insert(link.link_id.clone(), link);
+            Ok(())
+        }
+
         fn remove(&self, link_id: &str) -> DomainResult<()> {
             self.links
                 .lock()
@@ -265,6 +278,7 @@ pub(crate) mod test_support {
         pub bridge_attachments: Mutex<Vec<BridgeAttachSpec>>,
         pub deleted_netns_links: Mutex<Vec<(i32, String)>>,
         pub deleted_host_links: Mutex<Vec<String>>,
+        pub netem_calls: Mutex<Vec<(i32, String, NetemSpec)>>,
     }
 
     impl NetOps for FakeNetOps {
@@ -306,6 +320,14 @@ pub(crate) mod test_support {
                 .lock()
                 .unwrap()
                 .push(if_name.to_string());
+            Ok(())
+        }
+
+        fn apply_netem(&self, pid: i32, if_name: &str, spec: &NetemSpec) -> DomainResult<()> {
+            self.netem_calls
+                .lock()
+                .unwrap()
+                .push((pid, if_name.to_string(), spec.clone()));
             Ok(())
         }
     }
