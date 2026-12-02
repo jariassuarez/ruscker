@@ -2,7 +2,7 @@
 
 **ruscker** is a minimal, spec-driven Linux container runtime written in Rust on top of Linux kernel primitives (`unshare`/`setns` namespaces, `pivot_root`, `overlayfs`, `rtnetlink` bridges and direct container-to-container `veth` links, `cgroups v2`, capability dropping, `PR_SET_NO_NEW_PRIVS`, and classic BPF `seccomp`), controlled via a versioned **gRPC (`tonic`/Protobuf)** API.
 
-> **Status:** `v0.4.0` — Phases 0–6 plus NAT/DNAT, embedded bridge UDP DNS, OCI `pull`, declarative YAML topologies (`up|down|status|exec` + YAML `netem`), TLS/mTLS, `tc netem` impairment, parallel batch gRPC/CLI commands, live `cgroups v2` `stats`, Prometheus `/metrics` & `/healthz`, `ruscker commit` snapshots, named volumes (`VolumeService`), per-node security options (`--cap-add`, `--cap-drop`, `--seccomp-unconfined`), and systemd/startup reconciliation.
+> **Status:** `v0.4.1` — Phases 0–6 plus NAT/DNAT, embedded bridge UDP DNS, OCI `pull`, declarative YAML topologies (`up|down|status|exec` + YAML `netem`), TLS/mTLS, symmetric & per-direction `tc netem` impairment + `BatchUpdateLinks`, parallel batch gRPC/CLI commands, live `cgroups v2` `stats`, Prometheus `/metrics` & `/healthz`, `ruscker commit` snapshots, named volumes (`VolumeService`), per-node security options (`--cap-add`, `--cap-drop`, `--seccomp-unconfined`), and systemd/startup reconciliation.
 
 ---
 

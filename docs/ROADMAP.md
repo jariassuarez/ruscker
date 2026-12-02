@@ -18,6 +18,7 @@ This roadmap sequences `ruscker` into small, independently verifiable phases. Ev
 | **v0.2.0 Extensions** | `nftables` NAT & `-p` DNAT + `/etc/hosts`, OCI `image pull`, YAML `topo up\|down`, TCP TLS/mTLS, `tc netem` impairment, batch gRPC/CLI commands, startup reconciliation & systemd unit | **Done** | #12–#19 |
 | **v0.3.0 Extensions** | Parallel `BatchExec`, `stop-many`/`rm-many`, `topo status\|exec` + YAML `netem`, embedded bridge UDP DNS, live `cgroups v2` `stats` | **Done** | #22–#26 |
 | **v0.4.0 Extensions** | Prometheus `/metrics` & `/healthz` HTTP endpoint, `ruscker commit` snapshots (`CommitNode`), persistent named volumes (`VolumeService`), per-node `--cap-add` / `--cap-drop` / `--seccomp-unconfined` | **Done** | #28–#31 |
+| **v0.4.1 Enhancements** | Per-direction `LinkService` impairment (`impairment_a` / `impairment_b` + `LinkSummary` observability) and `BatchUpdateLinks` RPC | **Done** | #35 |
 
 > **Deferred Stretch Goals (not yet implemented):** Rootless mode (`CLONE_NEWUSER` + `pasta`) and strict allowlist `seccomp` profile.
 
